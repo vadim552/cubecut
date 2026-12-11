@@ -1,0 +1,17 @@
+{
+    "description": "One-click trigger effect presets for Geometry Dash creators.",
+    "developer": "Sharlai",
+    "gd": {
+        "android": "2.2091"
+    },
+    "geode": "6.1.0",
+    "id": "sharlai.cubecut",
+    "name": "CubeCut",
+    "tags": [
+        "editor",
+        "utility",
+        "enhancement",
+        "offline"
+    ],
+    "version": "v0.1.0"
+}
