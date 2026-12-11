@@ -1,0 +1,8 @@
+build/
+build-*/
+*.geode
+.geode/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
