@@ -6,6 +6,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: write
+
 jobs:
   build-android64:
     name: Build Android64
@@ -29,3 +32,15 @@ jobs:
         with:
           name: CubeCut-Android64
           path: ${{ steps.build.outputs.build-output }}
+
+      - name: Publish GitHub Release with .geode
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_OUTPUT: ${{ steps.build.outputs.build-output }}
+        run: |
+          VERSION=$(python3 -c "import json; print(json.load(open('mod.json'))['version'])")
+          FILE=$(find "$BUILD_OUTPUT" -name '*.geode' -type f | head -n 1)
+          if [ -z "$FILE" ] && [ -f "$BUILD_OUTPUT" ]; then FILE="$BUILD_OUTPUT"; fi
+          echo "Releasing $VERSION with $FILE"
+          gh release create "$VERSION" "$FILE" --title "CubeCut $VERSION" --notes "CubeCut $VERSION for Geometry Dash 2.2091 (Android64, Geode 6.1.0). Download the .geode file and put it in /storage/emulated/0/Android/media/com.geode.launcher/game/geode/mods/, then restart Geometry Dash." || gh release upload "$VERSION" "$FILE" --clobber
