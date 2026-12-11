@@ -13,6 +13,6 @@ Planned preset categories:
 - **Gameplay** — bosses, lasers and more
 - **Text & Timeline** — animations and music sync
 
-> **v0.1.0 is a skeleton build.** It only adds a CubeCut button to the level editor with an info popup. It does not place triggers or modify levels yet. The first real preset will be **Glitch**.
+> **v0.2.0 adds the first real preset: Glitch.** Press the CubeCut button in the editor, pick a preset (Soft, Drop, VHS, Cyberpunk, Chaos), adjust strength / duration / shake / RGB, and press Apply. CubeCut places a Glitch + Chromatic Glitch + Shake chain at the camera center with matching shader-off triggers, marks it with a free Group ID, and registers it in editor undo. **Remove last** deletes the chain again. Test on a copy of your level first.
 
 Target: Geometry Dash 2.2091 on Android (arm64), Geode 6.1.0.
