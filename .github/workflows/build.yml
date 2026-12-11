@@ -1,0 +1,31 @@
+name: Build CubeCut
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-android64:
+    name: Build Android64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore logo
+        run: base64 -d logo.png.b64 > logo.png
+
+      - name: Build Geode mod
+        id: build
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          sdk: given
+          target: Android64
+          build-config: RelWithDebInfo
+
+      - name: Upload .geode package
+        uses: actions/upload-artifact@v4
+        with:
+          name: CubeCut-Android64
+          path: ${{ steps.build.outputs.build-output }}
