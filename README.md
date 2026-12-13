@@ -2,7 +2,7 @@
 
 One-click trigger effect presets for Geometry Dash creators — a Geode mod by Sharlai.
 
-**Status:** v0.3.0. The CubeCut editor button opens the Glitch preset panel (Soft / Drop / VHS / Cyberpunk / Chaos plus a saved Custom preset, strength / duration / shake / RGB sliders) with a live animated mini preview at the top showing the current preset/sliders. Apply places a native Glitch + Chromatic Glitch + Shake chain at the camera center with shader-off triggers, a free marker Group ID, and editor-undo registration; "Remove" deletes the chain. The editor button is draggable (position is saved between sessions). "Import" loads an effect from a `.cubecut` file, and "Copy" copies the values of a selected Glitch / Chromatic Glitch / Shake trigger into a persistent Custom preset. v0.3.0 also fixes the v0.2.1 layout bug where the preview strip overlapped the panel title.
+**Status:** v0.4.0. The CubeCut editor button opens a compact tabbed panel (Glitch / Camera / File tabs on the right, square live preview on the left, always visible). The **Glitch** tab has the presets Soft / Drop / VHS / Cyberpunk / Chaos plus a saved Custom preset, strength / duration / shake / RGB sliders; Apply places a native Glitch + Chromatic Glitch + Shake chain at the camera center with shader-off triggers, a free marker Group ID, and editor-undo registration; "Remove" deletes the last chain. The **Camera** tab adds the first camera preset — Zoom (Smooth / Sharp / Pulse / ZoomOut) with zoom / duration / return sliders; Apply places a Zoom trigger chain that zooms in and resets to 1.0x, with the same Group ID / undo handling. The **File** tab lists every `.cubecut` / `.json` file in Downloads — tap one to load it — plus the fixed-path Import fallback and Copy. "Copy" copies the values of a selected Glitch / Chromatic Glitch / Shake trigger into a persistent Custom preset. The editor button is draggable (position is saved between sessions).
 
 **Target:** Geometry Dash 2.2091, Geode 6.1.0, Android64 (arm64-v8a). Tested device: Samsung Galaxy A16 (SM-A165F).
 
@@ -47,13 +47,14 @@ The CubeCut button in the editor can be dragged to any position: press it and mo
 
 ## Import an effect from a file (.cubecut)
 
-Geode 6.1.0 has no file-picker API, so the import reads a fixed path. To import an effect:
+Geode 6.1.0 has no file-picker API, so CubeCut has its own in-mod file browser on the **File** tab:
 
-1. Save the effect file on the phone as:
-   `/storage/emulated/0/Download/cubecut-effect.cubecut`
-   (fallback filename in the same folder: `cubecut-effect.json`)
-2. Open any level in the editor, tap the CubeCut button, press **Import**.
-3. Check the preview, then press **Apply** — the chain is placed exactly like a built-in preset.
+1. Save one or more effect files on the phone in:
+   `/storage/emulated/0/Download/` (any name, ending in `.cubecut` or `.json`)
+2. Open any level in the editor, tap the CubeCut button, go to the **File** tab — the list shows every effect file in Downloads (first 5, sorted by name). Tap one to load it.
+3. The panel switches to the Glitch tab: check the preview, then press **Apply** — the chain is placed exactly like a built-in preset.
+
+Fallback: if the folder scan finds nothing, the **Import** button on the File tab reads the old fixed path `/storage/emulated/0/Download/cubecut-effect.cubecut` (fallback filename in the same folder: `cubecut-effect.json`).
 
 The file is small JSON:
 
@@ -76,9 +77,20 @@ The file is small JSON:
 
 An example file is included next to this project as `cubecut-import-example.cubecut` — rename it to `cubecut-effect.cubecut` and copy it into Downloads to try the import.
 
+## Camera zoom preset
+
+The **Camera** tab places a Zoom trigger chain at the camera center:
+
+- Presets: **Smooth** (1.25x, 0.8 s in, 0.8 s back), **Sharp** (1.6x, 0.25 s in, 0.6 s back), **Pulse** (1.35x, 0.45 s / 0.45 s — in and out on the beat), **ZoomOut** (0.7x, 0.6 s in, 0.8 s back).
+- Sliders: zoom 0.5–2.0x, duration 0.1–1.5 s (time to reach the target zoom), return 0.1–1.5 s (time back to 1.0x).
+- The chain is two Zoom triggers: one zooms to the target, the second (placed `duration + 0.5 s` later at 1x speed, so the zoom holds half a second at its peak) resets to 1.0x. Same free Group ID and undo handling as the glitch chain; **Remove** deletes whichever chain (glitch or camera) was placed last.
+- The square preview shows the zoom as a white frame (the visible area) cycling in → hold → back, with the current zoom factor label.
+
+**Verification status (important):** the Zoom trigger property keys are verified (gd-info-explorer: `CameraZoomTrigger` — time key 10, zoom key 371, easing keys 30/85 inherited from Trigger; we set only 10 and 371). The Zoom trigger **object ID 1913 is not yet confirmed** — it comes from the dashcode object-ID table (whose other entries, e.g. checkpoint 2063, rotate 1346, alpha 1007, are known correct) and fits the 2.2 ID range (1912 = Reverse, 1913 = Zoom). **Play-test the Camera tab first on a copy of a level**: if Apply places a wrong object (or nothing), the ID is wrong and the fix is a one-line change to `kZoomTriggerID` in `src/main.cpp`.
+
 ## Copy a trigger's values (pipette)
 
-In any level (including someone else's), select a **Glitch**, **Chromatic Glitch** or **Shake** trigger in the editor, open the CubeCut panel and press **Copy**. The mod reads the trigger's values from the selected object and loads them into the sliders and preview, and saves them as a persistent **Custom** preset. Press **Apply** to place the copied effect in your own level, or press the **Custom** preset button later to load the saved values again. Only the three glitch triggers are copied in v0.3.0 — other trigger types are ignored, and if nothing suitable is selected the panel explains what to select.
+In any level (including someone else's), select a **Glitch**, **Chromatic Glitch** or **Shake** trigger in the editor, open the CubeCut panel, go to the **File** tab and press **Copy**. The mod reads the trigger's values from the selected object and loads them into the sliders and preview, and saves them as a persistent **Custom** preset. Press **Apply** (Glitch tab) to place the copied effect in your own level, or press the **Custom** preset button later to load the saved values again. Only the three glitch triggers are copied in v0.4.0 — other trigger types are ignored, and if nothing suitable is selected the panel explains what to select.
 
 ## Roadmap
 
@@ -86,9 +98,10 @@ In any level (including someone else's), select a **Glitch**, **Chromatic Glitch
 2. v0.2.0 — Glitch preset: one-click Glitch + Chromatic Glitch + Shake chain with automatic Group IDs and effect switch-off (this build)
 3. v0.2.1 — panel layout fix + live mini preview
 4. v0.3.0 — draggable button, .cubecut effect import, copy trigger values into a Custom preset (this build)
-5. Camera zoom, beat pulse, object movement presets
-6. Timeline with BPM sync and custom presets
-7. Geode Index publication
+5. v0.4.0 — tabbed panel (Glitch / Camera / File), square live preview, Camera zoom preset, in-mod file browser (this build)
+6. Beat pulse, object movement presets
+7. Timeline with BPM sync and custom presets
+8. Geode Index publication
 
 ## Resources
 
