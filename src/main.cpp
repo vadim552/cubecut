@@ -1,58 +1,45 @@
-// CubeCut v0.3.0 - Glitch preset + live mini preview + import/copy/drag.
+// CubeCut v0.4.0 - Tabbed panel + Camera zoom preset + in-mod file browser.
 //
-// v0.3.0 changes (trigger chain unchanged):
-//   * Layout fix: the live preview strip overlapped the panel title on
-//     phone screens (strip at y 238..278, title at ~285). The strip now
-//     sits at y 232..272, clearing the title. Values row still sits
-//     below the RGB slider.
-//   * Draggable editor button: the CubeCut button can be dragged to any
-//     position in the editor; the position is saved in Mod saved values
-//     and restored on next launch. A tap (move <= 10px) still opens the
-//     panel. Drag is handled by a dedicated targeted-touch node
-//     (priority -129, above CCMenu's -128) so the editor's own touch
-//     handling is untouched; touches that do not start on the button
-//     pass through normally. While a CubeCut popup is open the drag
-//     node ignores touches (the popup is modal anyway).
-//   * Effect-file import: the "Import" button reads a small JSON file
-//     the user downloaded (see README for the format) from
-//     /storage/emulated/0/Download/cubecut-effect.cubecut
-//     (fallback: cubecut-effect.json in the same folder), validates it
-//     and loads its settings into the panel sliders/preview. Apply then
-//     places the chain as usual. Geode 6.1.0 has no file-picker API, so
-//     the import reads this fixed path; the panel and README say
-//     exactly where the file must go.
-//   * Copy selected triggers ("pipette", glitch only): the "Copy"
-//     button reads Glitch / Chromatic Glitch / Shake triggers selected
-//     in the editor via GameObject::getSaveString and the documented
-//     level-string keys (10, 75, 176, 180, 191), loads their values
-//     into the panel, and saves them as a persistent "Custom" preset
-//     (Mod saved values) that can be re-applied later with the Custom
-//     preset button. No other trigger types are copied in this version.
+// v0.4.0 changes (glitch chain, drag button, copy, undo unchanged):
+//   * Compact tabbed panel (440x300, same size as v0.3.0): three tabs
+//     on the RIGHT side of the panel - Glitch / Camera / File - so the
+//     user asked for the tab switchers to sit where they pointed in
+//     the editor screenshot. Each tab is its own content node; only
+//     the active tab is visible. Apply/Remove live on the Glitch and
+//     Camera tabs; Import/Copy/Remove live on the File tab.
+//   * Square live preview on the LEFT (120x120, x 18..138, y 158..278),
+//     always visible on every tab. Glitch mode: the same animated cube
+//     (slices + RGB ghosts + shake) as v0.3.0, rescaled to the square.
+//     Camera mode: a white frame inside the square shrinks/grows with
+//     the zoom factor (frame = visible area), plus a "x1.25" label.
+//   * NEW Camera tab: 4 zoom presets (Smooth, Sharp, Pulse, ZoomOut)
+//     and sliders for zoom strength / duration / return speed. Apply
+//     places a Zoom trigger chain at the editor camera center: a Zoom
+//     trigger (zoom in over `duration`) and a reset Zoom trigger
+//     (back to 1.0x over `returnSpeed`) placed duration+0.5s later at
+//     1x speed, both marked with a fresh free Group ID and registered
+//     in undo, exactly like the glitch chain. "Remove" deletes the
+//     last chain placed by either tab (one shared marker group).
+//   * File tab: in-mod file browser. Import lists every *.cubecut /
+//     *.json file in /storage/emulated/0/Download (scanned with
+//     std::filesystem, first 5 shown, sorted by name); tapping a file
+//     loads it into the glitch sliders/preview and switches to the
+//     Glitch tab. The old fixed-path import (cubecut-effect.cubecut,
+//     fallback .json) stays as the "Import" button on the File tab for
+//     when the folder scan finds nothing. Friendly alert if no files.
 //
-// Pressing the CubeCut button in the editor opens a preset panel with
-// five presets and four sliders. Apply places a native GD trigger chain
-// (Glitch + Chromatic Glitch + Shake, plus matching shader-off triggers)
-// at the editor camera center. The placed triggers are marked with a
-// freshly allocated free Group ID so "Remove last" can delete exactly
-// the chain CubeCut created, and the placement is registered in the
-// editor undo list as a Paste action.
-//
-// Trigger placement uses LevelEditorLayer::createObjectsFromString with
-// documented level-string property keys instead of writing
-// EffectGameObject fields directly: the property keys are stable,
-// documented, and the resulting objects save with the level and work
-// for players without CubeCut installed.
-//
-// Object IDs (verified against open-source GD tooling):
-//   Shake trigger            = 1520
-//   Glitch shader trigger    = 2909
-//   Chromatic Glitch trigger = 2911
-// Property keys used:
-//   1 = object ID, 2 = x, 3 = y, 10 = duration / shader FadeTime,
-//   57 = group IDs, 75 = shake strength,
-//   175 = shader speed, 176 = shader strength,
-//   180 = chromatic glitch RGB offset, 191 = chromatic glitch line strength,
-//   192 = chromatic glitch disable flag.
+// Zoom trigger data (see README for the verification notes):
+//   Object ID 1913 - NOT independently verified against a second
+//     authoritative source (see the v0.4.0 report); it comes from the
+//     dashcode object-ID table, whose other entries (checkpoint 2063,
+//     rotate 1346, alpha 1007, toggle 1049, end 3600) are all known
+//     correct, and it fits the 2.2 ID range (1912 = Reverse, 1913 =
+//     Zoom, both added in the 2.2 SubZero leak). MUST be play-tested
+//     on the phone: if Apply places a wrong object, this ID is wrong.
+//   Property keys (verified, gd-info-explorer /props):
+//     CameraZoomTrigger inherits Trigger: time = 10, zoom = 371,
+//     easing = 30, easing rate = 85. We set only 10 and 371 (default
+//     easing); the reset trigger sets zoom back to 1.0.
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/EditorUI.hpp>
@@ -65,8 +52,10 @@
 #include <Geode/utils/file.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -77,23 +66,28 @@ namespace {
 constexpr int kShakeTriggerID = 1520;
 constexpr int kGlitchTriggerID = 2909;
 constexpr int kChromaticGlitchTriggerID = 2911;
+// See the header comment: 1913 is the best-supported Zoom trigger ID
+// found, but it is NOT yet confirmed by a phone play-test.
+constexpr int kZoomTriggerID = 1913;
+constexpr int kZoomKeyTime = 10;  // CameraZoomTrigger "time"
+constexpr int kZoomKeyValue = 371; // CameraZoomTrigger "zoom"
 
 // GD grid: one block is 30 units. Normal (1x) cube speed is about
-// 311 units/second, so the shader-off triggers are placed
-// duration * 311 units after the start triggers. At other speeds the
-// effect simply lasts a bit shorter or longer.
+// 311 units/second, so off/reset triggers are placed duration * 311
+// units after the start triggers. At other speeds the effect simply
+// lasts a bit shorter or longer.
 constexpr float kBlockSize = 30.f;
 constexpr float kNormalSpeedUnitsPerSecond = 311.f;
 
-// Import: Geode 6.1.0 has no file-picker API, so the effect file is
-// read from this fixed location (primary .cubecut, fallback .json).
+// File browser: the folder scanned for *.cubecut / *.json files.
+constexpr char const* kDownloadDir = "/storage/emulated/0/Download";
+// Fixed-path import fallback (v0.3.0 behaviour).
 constexpr char const* kImportPathCubecut =
     "/storage/emulated/0/Download/cubecut-effect.cubecut";
 constexpr char const* kImportPathJson =
     "/storage/emulated/0/Download/cubecut-effect.json";
 
-// Drag: tap vs drag threshold, and the button hit radius (the button
-// sprite is ~48px wide at scale 0.8, plus its label below it).
+// Drag: tap vs drag threshold, and the button hit radius.
 constexpr float kDragTapThreshold = 10.f;
 constexpr float kButtonHitRadius = 44.f;
 
@@ -122,12 +116,31 @@ constexpr Preset kPresets[] = {
     {"Chaos",     {2.0f, 0.90f, 0.60f, 14.f, 0.5f}},
 };
 constexpr int kPresetCount = sizeof(kPresets) / sizeof(kPresets[0]);
-// Preset button index of the user-saved "Custom" preset (see below).
 constexpr int kCustomPresetIndex = kPresetCount;
 
-// Last chain placed by CubeCut in this editor session, for "Remove last".
-// The group ID is allocated fresh (free) at apply time, so scanning for
-// it can only match objects CubeCut itself placed.
+struct CameraSettings {
+    float zoom = 1.25f;       // 0.5..2.0, target camera zoom (1.0 = normal)
+    float duration = 0.8f;    // 0.1..1.5 s, time to reach the target zoom
+    float returnSpeed = 0.8f; // 0.1..1.5 s, time to return to 1.0x
+};
+
+struct CamPreset {
+    char const* name;
+    CameraSettings settings;
+};
+
+constexpr CamPreset kCamPresets[] = {
+    {"Smooth",  {1.25f, 0.80f, 0.80f}},
+    {"Sharp",   {1.60f, 0.25f, 0.60f}},
+    {"Pulse",   {1.35f, 0.45f, 0.45f}},
+    {"ZoomOut", {0.70f, 0.60f, 0.80f}},
+};
+constexpr int kCamPresetCount = sizeof(kCamPresets) / sizeof(kCamPresets[0]);
+
+// Last chain placed by CubeCut in this editor session, for "Remove".
+// The group ID is allocated fresh (free) at apply time, so scanning
+// for it can only match objects CubeCut itself placed. Shared by the
+// Glitch and Camera tabs: Remove deletes whichever chain was last.
 int g_lastGroupID = 0;
 LevelEditorLayer* g_lastEditor = nullptr;
 
@@ -135,8 +148,7 @@ std::string fmt(float value) {
     return fmt::format("{:.3f}", value);
 }
 
-// --- Mod saved values (Geode 6.1.0: Mod::getSavedValue/setSavedValue,
-// hasSavedValue; values persist across game sessions) ---
+// --- Mod saved values (Geode 6.1.0) ---
 
 void saveCustomPreset(GlitchSettings const& s) {
     auto mod = Mod::get();
@@ -197,47 +209,67 @@ void saveButtonPosition(CCPoint pos) {
 //     "rgb": 10,            // 0..20
 //     "lineStrength": 0.4   // 0..1
 //   }
-// Only "glitch" is supported in v0.3.0. Returns false with a human
-// readable error in `error` when the file is missing or invalid.
+// Only "glitch" is supported in v0.4.0.
+bool parseEffectJson(
+    matjson::Value const& json, GlitchSettings& out, std::string& name,
+    std::string& error
+) {
+    auto effect = json["effect"].as<std::string>().unwrapOr("glitch");
+    if (effect != "glitch") {
+        error = "This file is not a glitch effect.\n"
+                "v0.4.0 only supports \"effect\": \"glitch\".";
+        return false;
+    }
+    name = json["name"].as<std::string>().unwrapOr("");
+    out.strength = std::clamp(
+        static_cast<float>(json["strength"].as<double>().unwrapOr(1.0)),
+        0.f, 2.f
+    );
+    out.duration = std::clamp(
+        static_cast<float>(json["duration"].as<double>().unwrapOr(0.45)),
+        0.1f, 2.f
+    );
+    out.shake = std::clamp(
+        static_cast<float>(json["shake"].as<double>().unwrapOr(0.35)),
+        0.f, 1.f
+    );
+    out.rgb = std::clamp(
+        static_cast<float>(json["rgb"].as<double>().unwrapOr(4.0)),
+        0.f, 20.f
+    );
+    out.lineStrength = std::clamp(
+        static_cast<float>(
+            json["lineStrength"].as<double>().unwrapOr(0.3)
+        ),
+        0.f, 1.f
+    );
+    return true;
+}
+
+bool parseEffectFileFromPath(
+    std::string const& path, GlitchSettings& out, std::string& name,
+    std::string& error
+) {
+    auto res = geode::utils::file::readJson(path);
+    if (!res) {
+        error = "Could not read this file.";
+        return false;
+    }
+    auto json = std::move(res).unwrap();
+    return parseEffectJson(json, out, name, error);
+}
+
+// Fixed-path import (v0.3.0 behaviour, kept as fallback): tries
+// cubecut-effect.cubecut, then cubecut-effect.json in Downloads.
 bool parseEffectFile(
     GlitchSettings& out, std::string& name, std::string& error
 ) {
     char const* paths[] = {kImportPathCubecut, kImportPathJson};
     for (auto path : paths) {
         auto res = geode::utils::file::readJson(path);
-        if (!res) continue; // file missing or unreadable: try the fallback
+        if (!res) continue; // file missing or unreadable: try fallback
         auto json = std::move(res).unwrap();
-
-        auto effect = json["effect"].as<std::string>().unwrapOr("glitch");
-        if (effect != "glitch") {
-            error = "This file is not a glitch effect.\n"
-                    "v0.3.0 only supports \"effect\": \"glitch\".";
-            return false;
-        }
-        name = json["name"].as<std::string>().unwrapOr("");
-        out.strength = std::clamp(
-            static_cast<float>(json["strength"].as<double>().unwrapOr(1.0)),
-            0.f, 2.f
-        );
-        out.duration = std::clamp(
-            static_cast<float>(json["duration"].as<double>().unwrapOr(0.45)),
-            0.1f, 2.f
-        );
-        out.shake = std::clamp(
-            static_cast<float>(json["shake"].as<double>().unwrapOr(0.35)),
-            0.f, 1.f
-        );
-        out.rgb = std::clamp(
-            static_cast<float>(json["rgb"].as<double>().unwrapOr(4.0)),
-            0.f, 20.f
-        );
-        out.lineStrength = std::clamp(
-            static_cast<float>(
-                json["lineStrength"].as<double>().unwrapOr(0.3)
-            ),
-            0.f, 1.f
-        );
-        return true;
+        return parseEffectJson(json, out, name, error);
     }
     error = "File not found. Put the effect file here:\n"
             "/storage/emulated/0/Download/\n"
@@ -245,10 +277,33 @@ bool parseEffectFile(
     return false;
 }
 
+// Scans Downloads for *.cubecut / *.json files (the in-mod file
+// browser). Returns full paths, sorted by file name. A scan failure
+// (e.g. folder unreadable) returns an empty list, never throws.
+std::vector<std::string> scanDownloadFiles() {
+    std::vector<std::string> out;
+    try {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::directory_iterator it(kDownloadDir, ec);
+        if (ec) return out;
+        for (auto const& entry : it) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec)) continue;
+            std::string ext = entry.path().extension().string();
+            for (auto& c : ext) c = static_cast<char>(std::tolower(c));
+            if (ext != ".cubecut" && ext != ".json") continue;
+            out.push_back(entry.path().string());
+        }
+    } catch (...) {
+        return out;
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 // --- Copy selected triggers ("pipette", glitch only) ---
-//
-// Reads one numeric property (level-string key) from an object's save
-// string, e.g. "1,2909,2,100,3,200,176,1.2,..." -> key 176 = 1.2.
+
 bool getSaveProp(std::string const& save, int key, float& out) {
     std::string want = std::to_string(key);
     size_t start = 0;
@@ -274,12 +329,9 @@ bool getSaveProp(std::string const& save, int key, float& out) {
 struct CopyResult {
     bool ok = false;
     GlitchSettings settings;
-    std::string found; // e.g. "Glitch + Shake"
+    std::string found;
 };
 
-// Reads the selected Glitch / Chromatic Glitch / Shake triggers and
-// fills in the matching panel fields, starting from `current` so any
-// field the selection does not provide keeps its current value.
 CopyResult copyFromSelected(
     EditorUI* ui, LevelEditorLayer* editor, GlitchSettings current
 ) {
@@ -306,15 +358,11 @@ CopyResult copyFromSelected(
         std::string save = obj->getSaveString(editor);
         float v = 0.f;
         if (id == kGlitchTriggerID) {
-            // Glitch: strength (key 176). FadeTime (key 10) is the
-            // shader fade, not the effect duration, so it is ignored.
             if (getSaveProp(save, 176, v)) {
                 result.settings.strength = std::clamp(v, 0.f, 2.f);
             }
             found.push_back("Glitch");
         } else if (id == kChromaticGlitchTriggerID) {
-            // Chromatic Glitch: our chains store strength*0.8 here, so
-            // divide back; foreign triggers just use their own value.
             if (getSaveProp(save, 176, v)) {
                 result.settings.strength =
                     std::clamp(v / 0.8f, 0.f, 2.f);
@@ -366,9 +414,6 @@ float snapToGrid(float value) {
 }
 
 // World position of the editor camera center, snapped to the grid.
-// Triggers are placed a few blocks above it so they stay visible and
-// out of the gameplay; non-touch triggers activate by X position, so
-// the Y offset does not change when the effect fires.
 CCPoint anchorPosition(LevelEditorLayer* editor) {
     auto winSize = CCDirector::sharedDirector()->getWinSize();
     CCPoint center = winSize / 2.f;
@@ -398,25 +443,22 @@ int applyGlitch(LevelEditorLayer* editor, GlitchSettings const& s) {
     float speed = 1.f + s.strength * 0.5f;
 
     std::string objects;
-    // Effect on: Glitch + Chromatic Glitch + Shake in one vertical line.
     objects += objectString(kGlitchTriggerID, startX, y, groupID, {
-        {10, 0.04f},          // FadeTime
-        {175, speed},         // Speed
-        {176, s.strength},    // Strength
+        {10, 0.04f},
+        {175, speed},
+        {176, s.strength},
     });
     objects += objectString(kChromaticGlitchTriggerID, startX, y + kBlockSize, groupID, {
-        {10, 0.04f},              // FadeTime
-        {175, speed},             // Speed
-        {176, chromaStrength},    // Strength
-        {180, s.rgb},             // RGBOff
-        {191, s.lineStrength},    // LineStrength
+        {10, 0.04f},
+        {175, speed},
+        {176, chromaStrength},
+        {180, s.rgb},
+        {191, s.lineStrength},
     });
     objects += objectString(kShakeTriggerID, startX, y + 2.f * kBlockSize, groupID, {
-        {10, s.duration}, // Duration
-        {75, s.shake},    // Strength
+        {10, s.duration},
+        {75, s.shake},
     });
-    // Effect off: shaders do not stop on their own, so place matching
-    // triggers that fade them back to zero / disable them.
     objects += objectString(kGlitchTriggerID, offX, y, groupID, {
         {10, 0.05f},
         {176, 0.f},
@@ -425,14 +467,12 @@ int applyGlitch(LevelEditorLayer* editor, GlitchSettings const& s) {
         {10, 0.05f},
         {176, 0.f},
         {180, 0.f},
-        {192, 1.f}, // Disable
+        {192, 1.f},
     });
 
     auto created = editor->createObjectsFromString(objects, false, true);
     if (!created || created->count() == 0) return 0;
 
-    // Register in editor undo like a paste, so Ctrl+Z / undo button
-    // removes the whole chain in one step.
     editor->addToUndoList(
         UndoObject::createWithArray(created, UndoCommand::Paste), false
     );
@@ -446,9 +486,58 @@ int applyGlitch(LevelEditorLayer* editor, GlitchSettings const& s) {
     return groupID;
 }
 
-// Deletes exactly the objects carrying the last CubeCut marker group.
+// Places the camera zoom chain. Returns the marker group ID, or 0.
+// Chain: one Zoom trigger at the camera center (zooms to `zoom` over
+// `duration`), then a reset Zoom trigger (back to 1.0x over
+// `returnSpeed`) placed duration + 0.5s later at 1x speed, so the zoom
+// holds for half a second at its peak. Easing is left at the trigger
+// default (keys 30/85 not set). If the Zoom object ID (1913) is wrong,
+// this will place a wrong object - see the header comment.
+int applyCamera(LevelEditorLayer* editor, CameraSettings const& s) {
+    if (!editor) return 0;
+
+    int groupID = editor->getNextFreeGroupID({});
+    if (groupID <= 0) return 0;
+
+    auto anchor = anchorPosition(editor);
+    float startX = anchor.x;
+    float y = anchor.y;
+    constexpr float kZoomHoldSeconds = 0.5f;
+    float offX = snapToGrid(
+        startX + (s.duration + kZoomHoldSeconds) * kNormalSpeedUnitsPerSecond
+    );
+    if (offX <= startX) offX = startX + kBlockSize;
+
+    std::string objects;
+    objects += objectString(kZoomTriggerID, startX, y, groupID, {
+        {kZoomKeyTime, s.duration},
+        {kZoomKeyValue, s.zoom},
+    });
+    objects += objectString(kZoomTriggerID, offX, y + kBlockSize, groupID, {
+        {kZoomKeyTime, s.returnSpeed},
+        {kZoomKeyValue, 1.f},
+    });
+
+    auto created = editor->createObjectsFromString(objects, false, true);
+    if (!created || created->count() == 0) return 0;
+
+    editor->addToUndoList(
+        UndoObject::createWithArray(created, UndoCommand::Paste), false
+    );
+
+    g_lastGroupID = groupID;
+    g_lastEditor = editor;
+    log::info(
+        "CubeCut: placed zoom chain ({} objects, group {}, zoom {}, x {} -> {})",
+        created->count(), groupID, s.zoom, startX, offX
+    );
+    return groupID;
+}
+
+// Deletes exactly the objects carrying the last CubeCut marker group
+// (glitch or camera chain, whichever was placed last).
 // Returns how many objects were removed.
-int removeLastGlitch(LevelEditorLayer* editor) {
+int removeLastChain(LevelEditorLayer* editor) {
     if (!editor || g_lastGroupID <= 0 || g_lastEditor != editor) return 0;
 
     auto all = editor->getAllObjects();
@@ -477,7 +566,7 @@ int removeLastGlitch(LevelEditorLayer* editor) {
         editor->removeObject(obj, true);
     }
     g_lastGroupID = 0;
-    log::info("CubeCut: removed last glitch chain ({} objects)", removed);
+    log::info("CubeCut: removed last chain ({} objects)", removed);
     return removed;
 }
 
@@ -489,12 +578,33 @@ CCMenuItemSpriteExtra* textButton(
     return CCMenuItemSpriteExtra::create(spr, target, selector);
 }
 
-class GlitchPopup : public Popup {
+// --- Tabbed panel ---
+//
+// Layout (Popup 440x300, local coords, origin bottom-left):
+//   * Square preview: left, 120x120 at (18, 158), top clears title.
+//   * Tabs: vertical column on the right edge, x ~408, y 250/210/170.
+//   * Content area: x 150..380. Each tab is a CCNode with its own
+//     CCMenu; only the active tab's node is visible, so switching tabs
+//     is a visibility flip, no rebuilding (except the file list, which
+//     rescans Downloads every time the File tab opens).
+//   * Bottom buttons: y 32 on every tab.
+enum Tab { kTabGlitch = 0, kTabCamera = 1, kTabFile = 2 };
+
+class CubeCutPopup : public Popup {
 protected:
     LevelEditorLayer* m_editor = nullptr;
     EditorUI* m_editorUI = nullptr;
+    int m_tab = kTabGlitch;
+
     GlitchSettings m_settings = kPresets[1].settings; // Drop
     int m_presetIndex = 1;
+    CameraSettings m_camSettings = kCamPresets[0].settings; // Smooth
+    int m_camPresetIndex = 0;
+
+    CCNode* m_glitchContent = nullptr;
+    CCNode* m_cameraContent = nullptr;
+    CCNode* m_fileContent = nullptr;
+    std::vector<ButtonSprite*> m_tabSprites;
 
     Slider* m_strengthSlider = nullptr;
     Slider* m_durationSlider = nullptr;
@@ -503,18 +613,30 @@ protected:
     CCLabelBMFont* m_valueLabel = nullptr;
     std::vector<ButtonSprite*> m_presetSprites;
 
-    // Live mini preview (sprite offsets only, no shaders, no level
-    // changes). The cube is three horizontal strips so the glitch can
-    // slice them apart; cyan/magenta ghosts behind each strip show the
-    // RGB split. All positions are relative to m_previewNode.
+    Slider* m_zoomSlider = nullptr;
+    Slider* m_camDurationSlider = nullptr;
+    Slider* m_returnSlider = nullptr;
+    CCLabelBMFont* m_camValueLabel = nullptr;
+    std::vector<ButtonSprite*> m_camPresetSprites;
+
+    // File tab: scanned *.cubecut / *.json paths in Downloads.
+    CCNode* m_fileListNode = nullptr;
+    CCLabelBMFont* m_fileStatusLabel = nullptr;
+    std::vector<std::string> m_filePaths;
+
+    // Square live preview (left side, always visible).
     CCNode* m_previewNode = nullptr;
-    CCPoint m_previewBasePos = {20.f, 232.f};
+    CCPoint m_previewBasePos = {18.f, 158.f};
     std::vector<CCLayerColor*> m_previewSlices;
     std::vector<CCLayerColor*> m_previewGhostsCyan;
     std::vector<CCLayerColor*> m_previewGhostsMagenta;
+    // Camera-mode zoom frame: 4 thin bars forming a rectangle whose
+    // size is 110 / zoomFactor, i.e. the visible area at that zoom.
+    CCLayerColor* m_frameBars[4] = {nullptr, nullptr, nullptr, nullptr};
+    CCLabelBMFont* m_zoomLabel = nullptr;
     float m_previewTime = 0.f;
 
-    ~GlitchPopup() override {
+    ~CubeCutPopup() override {
         g_popupOpen = false;
     }
 
@@ -525,64 +647,132 @@ protected:
         g_popupOpen = true;
         this->setTitle("CubeCut - Glitch");
 
-        auto size = m_mainLayer->getContentSize();
-        auto menu = CCMenu::create();
-        menu->setPosition({0.f, 0.f});
-        m_mainLayer->addChild(menu, 10);
+        buildPreview();
+        buildTabs();
 
-        // --- Live mini preview strip (top, y 232..272, 40 high) ---
-        // v0.3.0 fix: the strip was at y 238..278 and slightly
-        // overlapped the title (~285). Lowered to clear it.
+        m_glitchContent = buildGlitchContent();
+        m_cameraContent = buildCameraContent();
+        m_fileContent = buildFileContent();
+        m_mainLayer->addChild(m_glitchContent, 5);
+        m_mainLayer->addChild(m_cameraContent, 5);
+        m_mainLayer->addChild(m_fileContent, 5);
+
+        this->scheduleUpdate();
+        switchTab(kTabGlitch);
+        refreshFromSettings();
+        refreshCamFromSettings();
+        return true;
+    }
+
+    // --- Square preview (120x120, left side) ---
+    void buildPreview() {
         m_previewNode = CCNode::create();
         m_previewNode->setPosition(m_previewBasePos);
         m_mainLayer->addChild(m_previewNode, 5);
 
-        auto sky = CCLayerColor::create(ccc4(38, 58, 118, 255), 400.f, 40.f);
+        // All preview layers use anchor (0,0), so setPosition is the
+        // bottom-left corner (same convention as the v0.3.0 strip).
+        auto sky = CCLayerColor::create(ccc4(38, 58, 118, 255), 120.f, 120.f);
+        sky->setAnchorPoint({0.f, 0.f});
         sky->setPosition({0.f, 0.f});
         m_previewNode->addChild(sky, 0);
 
-        auto ground = CCLayerColor::create(ccc4(64, 168, 84, 255), 400.f, 8.f);
+        auto ground = CCLayerColor::create(ccc4(64, 168, 84, 255), 120.f, 10.f);
+        ground->setAnchorPoint({0.f, 0.f});
         ground->setPosition({0.f, 0.f});
         m_previewNode->addChild(ground, 1);
 
-        // A couple of static background blocks so the scene reads as a
-        // level, not an empty bar.
-        auto block1 = CCLayerColor::create(ccc4(90, 110, 190, 255), 22.f, 18.f);
-        block1->setPosition({60.f, 8.f});
+        auto block1 = CCLayerColor::create(ccc4(90, 110, 190, 255), 18.f, 14.f);
+        block1->setAnchorPoint({0.f, 0.f});
+        block1->setPosition({12.f, 10.f});
         m_previewNode->addChild(block1, 1);
-        auto block2 = CCLayerColor::create(ccc4(90, 110, 190, 255), 22.f, 12.f);
-        block2->setPosition({330.f, 8.f});
+        auto block2 = CCLayerColor::create(ccc4(90, 110, 190, 255), 18.f, 10.f);
+        block2->setAnchorPoint({0.f, 0.f});
+        block2->setPosition({88.f, 10.f});
         m_previewNode->addChild(block2, 1);
 
-        // Cube: 26x24, made of three 8-high slices at y 10/18/26.
-        // Ghosts are added first so the solid slice draws on top.
-        constexpr float kCubeX = 187.f;
+        // Cube: 26x24, three 8-high slices at y 45/53/61, x 47.
+        constexpr float kCubeX = 47.f;
         for (int i = 0; i < 3; i++) {
-            float sliceY = 10.f + i * 8.f;
+            float sliceY = 45.f + i * 8.f;
             auto ghostC = CCLayerColor::create(ccc4(0, 220, 255, 255), 26.f, 8.f);
+            ghostC->setAnchorPoint({0.f, 0.f});
             ghostC->setOpacity(110);
             ghostC->setPosition({kCubeX, sliceY});
             m_previewNode->addChild(ghostC, 2);
             m_previewGhostsCyan.push_back(ghostC);
 
             auto ghostM = CCLayerColor::create(ccc4(255, 0, 200, 255), 26.f, 8.f);
+            ghostM->setAnchorPoint({0.f, 0.f});
             ghostM->setOpacity(110);
             ghostM->setPosition({kCubeX, sliceY});
             m_previewNode->addChild(ghostM, 2);
             m_previewGhostsMagenta.push_back(ghostM);
 
             auto slice = CCLayerColor::create(ccc4(255, 205, 0, 255), 26.f, 8.f);
+            slice->setAnchorPoint({0.f, 0.f});
             slice->setPosition({kCubeX, sliceY});
             m_previewNode->addChild(slice, 3);
             m_previewSlices.push_back(slice);
         }
-        // Loop the preview while the panel is open. update() reads
-        // m_settings every frame, so presets/sliders update it live.
-        this->scheduleUpdate();
 
-        // --- Preset buttons in one row (y 206): 5 built-ins + Custom ---
+        // Zoom frame bars (camera mode): base size 140, scaled per frame.
+        // Horizontal bars are 140x2, vertical bars 2x140.
+        m_frameBars[0] = CCLayerColor::create(ccc4(255, 255, 255, 255), 140.f, 2.f);
+        m_frameBars[1] = CCLayerColor::create(ccc4(255, 255, 255, 255), 140.f, 2.f);
+        m_frameBars[2] = CCLayerColor::create(ccc4(255, 255, 255, 255), 2.f, 140.f);
+        m_frameBars[3] = CCLayerColor::create(ccc4(255, 255, 255, 255), 2.f, 140.f);
+        for (int i = 0; i < 4; i++) {
+            m_frameBars[i]->setAnchorPoint({0.f, 0.f});
+            m_frameBars[i]->setVisible(false);
+            m_previewNode->addChild(m_frameBars[i], 4);
+        }
+
+        m_zoomLabel = CCLabelBMFont::create("x1.25", "bigFont.fnt");
+        m_zoomLabel->setScale(0.4f);
+        m_zoomLabel->setPosition({60.f, 104.f});
+        m_zoomLabel->setVisible(false);
+        m_previewNode->addChild(m_zoomLabel, 4);
+    }
+
+    // --- Tab buttons (vertical column, right edge) ---
+    void buildTabs() {
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        m_mainLayer->addChild(menu, 10);
+        char const* names[] = {"Glitch", "Camera", "File"};
+        for (int i = 0; i < 3; i++) {
+            auto spr = ButtonSprite::create(
+                names[i], 58, true, "bigFont.fnt",
+                "GJ_button_04.png", 26.f, 0.45f
+            );
+            auto btn = CCMenuItemSpriteExtra::create(
+                spr, this, menu_selector(CubeCutPopup::onTab)
+            );
+            btn->setTag(i);
+            btn->setPosition({408.f, 250.f - i * 40.f});
+            menu->addChild(btn);
+            m_tabSprites.push_back(spr);
+        }
+    }
+
+    CCNode* newContentNode(CCMenu*& menuOut) {
+        auto node = CCNode::create();
+        node->setPosition({0.f, 0.f});
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        node->addChild(menu, 10);
+        menuOut = menu;
+        return node;
+    }
+
+    // --- Glitch tab content ---
+    CCNode* buildGlitchContent() {
+        CCMenu* menu = nullptr;
+        auto node = newContentNode(menu);
+
+        // Presets: two rows of three, y 245 / 215, centers 185/260/335.
         constexpr int kPresetButtons = kPresetCount + 1;
-        float presetStep = (size.width - 40.f) / kPresetButtons;
         for (int i = 0; i < kPresetButtons; i++) {
             char const* name =
                 i < kPresetCount ? kPresets[i].name : "Custom";
@@ -591,102 +781,319 @@ protected:
                 "GJ_button_04.png", 26.f, 0.4f
             );
             auto btn = CCMenuItemSpriteExtra::create(
-                spr, this, menu_selector(GlitchPopup::onPreset)
+                spr, this, menu_selector(CubeCutPopup::onPreset)
             );
             btn->setTag(i);
-            btn->setPosition({20.f + presetStep * (i + 0.5f), 206.f});
+            int row = i / 3, col = i % 3;
+            btn->setPosition({185.f + col * 75.f, 245.f - row * 30.f});
             menu->addChild(btn);
             m_presetSprites.push_back(spr);
         }
 
-        // --- Sliders (y 172 / 146 / 120 / 94, 26 apart) ---
-        // Label on the left, native GD slider on the right.
         struct Row {
             char const* label;
             Slider** slot;
             SEL_MenuHandler selector;
         };
         Row rows[] = {
-            {"Strength", &m_strengthSlider, menu_selector(GlitchPopup::onStrength)},
-            {"Duration", &m_durationSlider, menu_selector(GlitchPopup::onDuration)},
-            {"Shake",    &m_shakeSlider,    menu_selector(GlitchPopup::onShake)},
-            {"RGB",      &m_rgbSlider,      menu_selector(GlitchPopup::onRGB)},
+            {"Strength", &m_strengthSlider, menu_selector(CubeCutPopup::onStrength)},
+            {"Duration", &m_durationSlider, menu_selector(CubeCutPopup::onDuration)},
+            {"Shake",    &m_shakeSlider,    menu_selector(CubeCutPopup::onShake)},
+            {"RGB",      &m_rgbSlider,      menu_selector(CubeCutPopup::onRGB)},
         };
-        float rowY = 172.f;
+        float rowY = 180.f;
         for (auto const& row : rows) {
             auto label = CCLabelBMFont::create(row.label, "bigFont.fnt");
             label->setScale(0.5f);
             label->setAnchorPoint({0.f, 0.5f});
-            label->setPosition({35.f, rowY});
-            m_mainLayer->addChild(label);
+            label->setPosition({152.f, rowY});
+            node->addChild(label);
 
             auto slider = Slider::create(this, row.selector, 0.8f);
-            slider->setPosition({size.width / 2.f + 55.f, rowY});
-            m_mainLayer->addChild(slider);
+            slider->setPosition({285.f, rowY});
+            node->addChild(slider);
             *row.slot = slider;
-            rowY -= 26.f;
+            rowY -= 25.f;
         }
 
-        // --- Values row (y 68): clearly below the RGB slider (y 94) ---
-        // RGB slider thumb spans roughly y 85..103; the label spans
-        // roughly y 62..74, leaving a ~11-unit clear gap.
         m_valueLabel = CCLabelBMFont::create("", "chatFont.fnt");
         m_valueLabel->setScale(0.85f);
-        m_valueLabel->setPosition({size.width / 2.f, 68.f});
-        m_mainLayer->addChild(m_valueLabel);
+        m_valueLabel->setPosition({262.f, 78.f});
+        node->addChild(m_valueLabel);
 
-        // --- Buttons (y 32, clear of the values row) ---
         struct Btn {
             char const* label;
             char const* bg;
             SEL_MenuHandler selector;
         };
         Btn btns[] = {
-            {"Apply",  "GJ_button_01.png", menu_selector(GlitchPopup::onApply)},
-            {"Remove", "GJ_button_04.png", menu_selector(GlitchPopup::onRemoveLast)},
-            {"Import", "GJ_button_04.png", menu_selector(GlitchPopup::onImport)},
-            {"Copy",   "GJ_button_04.png", menu_selector(GlitchPopup::onCopy)},
-            {"Cancel", "GJ_button_04.png", menu_selector(GlitchPopup::onCancel)},
+            {"Apply",  "GJ_button_01.png", menu_selector(CubeCutPopup::onApplyGlitch)},
+            {"Remove", "GJ_button_04.png", menu_selector(CubeCutPopup::onRemoveLast)},
+            {"Cancel", "GJ_button_04.png", menu_selector(CubeCutPopup::onCancel)},
         };
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 3; i++) {
             auto btn = textButton(
-                btns[i].label, 82, btns[i].bg, 0.55f,
+                btns[i].label, 70, btns[i].bg, 0.55f,
                 this, btns[i].selector
             );
-            btn->setPosition({size.width / 2.f - 175.f + i * 87.5f, 32.f});
+            btn->setPosition({185.f + i * 77.f, 32.f});
+            menu->addChild(btn);
+        }
+        return node;
+    }
+
+    // --- Camera tab content ---
+    CCNode* buildCameraContent() {
+        CCMenu* menu = nullptr;
+        auto node = newContentNode(menu);
+
+        for (int i = 0; i < kCamPresetCount; i++) {
+            auto spr = ButtonSprite::create(
+                kCamPresets[i].name, 52, true, "bigFont.fnt",
+                "GJ_button_04.png", 26.f, 0.38f
+            );
+            auto btn = CCMenuItemSpriteExtra::create(
+                spr, this, menu_selector(CubeCutPopup::onCamPreset)
+            );
+            btn->setTag(i);
+            btn->setPosition({172.f + i * 55.f, 245.f});
+            menu->addChild(btn);
+            m_camPresetSprites.push_back(spr);
+        }
+
+        struct Row {
+            char const* label;
+            Slider** slot;
+            SEL_MenuHandler selector;
+        };
+        Row rows[] = {
+            {"Zoom",     &m_zoomSlider,       menu_selector(CubeCutPopup::onZoom)},
+            {"Duration", &m_camDurationSlider, menu_selector(CubeCutPopup::onCamDuration)},
+            {"Return",   &m_returnSlider,     menu_selector(CubeCutPopup::onReturn)},
+        };
+        float rowY = 195.f;
+        for (auto const& row : rows) {
+            auto label = CCLabelBMFont::create(row.label, "bigFont.fnt");
+            label->setScale(0.5f);
+            label->setAnchorPoint({0.f, 0.5f});
+            label->setPosition({152.f, rowY});
+            node->addChild(label);
+
+            auto slider = Slider::create(this, row.selector, 0.8f);
+            slider->setPosition({285.f, rowY});
+            node->addChild(slider);
+            *row.slot = slider;
+            rowY -= 27.f;
+        }
+
+        m_camValueLabel = CCLabelBMFont::create("", "chatFont.fnt");
+        m_camValueLabel->setScale(0.85f);
+        m_camValueLabel->setPosition({262.f, 108.f});
+        node->addChild(m_camValueLabel);
+
+        auto note = CCLabelBMFont::create(
+            "Zoom resets to 1.0x after the effect.", "chatFont.fnt"
+        );
+        note->setScale(0.65f);
+        note->setPosition({262.f, 82.f});
+        node->addChild(note);
+
+        struct Btn {
+            char const* label;
+            char const* bg;
+            SEL_MenuHandler selector;
+        };
+        Btn btns[] = {
+            {"Apply",  "GJ_button_01.png", menu_selector(CubeCutPopup::onApplyCamera)},
+            {"Remove", "GJ_button_04.png", menu_selector(CubeCutPopup::onRemoveLast)},
+            {"Cancel", "GJ_button_04.png", menu_selector(CubeCutPopup::onCancel)},
+        };
+        for (int i = 0; i < 3; i++) {
+            auto btn = textButton(
+                btns[i].label, 70, btns[i].bg, 0.55f,
+                this, btns[i].selector
+            );
+            btn->setPosition({185.f + i * 77.f, 32.f});
+            menu->addChild(btn);
+        }
+        return node;
+    }
+
+    // --- File tab content ---
+    CCNode* buildFileContent() {
+        CCMenu* menu = nullptr;
+        auto node = newContentNode(menu);
+
+        auto title = CCLabelBMFont::create(
+            "Effect files in Downloads:", "bigFont.fnt"
+        );
+        title->setScale(0.5f);
+        title->setAnchorPoint({0.f, 0.5f});
+        title->setPosition({152.f, 250.f});
+        node->addChild(title);
+
+        m_fileListNode = CCNode::create();
+        m_fileListNode->setPosition({0.f, 0.f});
+        node->addChild(m_fileListNode, 5);
+
+        m_fileStatusLabel = CCLabelBMFont::create("", "chatFont.fnt");
+        m_fileStatusLabel->setScale(0.75f);
+        m_fileStatusLabel->setPosition({262.f, 72.f});
+        node->addChild(m_fileStatusLabel);
+
+        struct Btn {
+            char const* label;
+            char const* bg;
+            SEL_MenuHandler selector;
+        };
+        Btn btns[] = {
+            {"Import", "GJ_button_04.png", menu_selector(CubeCutPopup::onImportFixed)},
+            {"Copy",   "GJ_button_04.png", menu_selector(CubeCutPopup::onCopy)},
+            {"Remove", "GJ_button_04.png", menu_selector(CubeCutPopup::onRemoveLast)},
+            {"Cancel", "GJ_button_04.png", menu_selector(CubeCutPopup::onCancel)},
+        };
+        for (int i = 0; i < 4; i++) {
+            auto btn = textButton(
+                btns[i].label, 58, btns[i].bg, 0.55f,
+                this, btns[i].selector
+            );
+            btn->setPosition({165.f + i * 67.f, 32.f});
+            menu->addChild(btn);
+        }
+        return node;
+    }
+
+    // Rebuilds the file list from Downloads (first 5 files, sorted).
+    void refreshFileList() {
+        if (!m_fileListNode) return;
+        m_fileListNode->removeAllChildren();
+        m_filePaths = scanDownloadFiles();
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        m_fileListNode->addChild(menu, 10);
+
+        size_t shown = std::min<size_t>(m_filePaths.size(), 5);
+        for (size_t i = 0; i < shown; i++) {
+            std::string name =
+                std::filesystem::path(m_filePaths[i]).filename().string();
+            if (name.size() > 26) name = name.substr(0, 23) + "...";
+            auto spr = ButtonSprite::create(
+                name.c_str(), 220, true, "bigFont.fnt",
+                "GJ_button_04.png", 26.f, 0.5f
+            );
+            auto btn = CCMenuItemSpriteExtra::create(
+                spr, this, menu_selector(CubeCutPopup::onFileSelect)
+            );
+            btn->setTag(static_cast<int>(i));
+            btn->setPosition({262.f, 220.f - i * 30.f});
             menu->addChild(btn);
         }
 
-        refreshFromSettings();
-        return true;
+        if (m_filePaths.empty()) {
+            m_fileStatusLabel->setString(
+                "No .cubecut files in Downloads.\n"
+                "Import tries cubecut-effect.cubecut."
+            );
+        } else if (m_filePaths.size() > shown) {
+            m_fileStatusLabel->setString(fmt::format(
+                "{} files found, showing first 5. Tap one to load it.",
+                static_cast<int>(m_filePaths.size())
+            ).c_str());
+        } else {
+            m_fileStatusLabel->setString(fmt::format(
+                "{} file(s) found. Tap one to load it.",
+                static_cast<int>(m_filePaths.size())
+            ).c_str());
+        }
     }
 
-    // Animates the mini preview. Pure sprite-offset animation: slice
-    // offsets and RGB ghost separation scale with Strength/RGB, whole
-    // preview shake scales with Shake. Runs every frame while the
-    // popup is open; cocos unschedules it when the popup is removed.
+    void switchTab(int tab) {
+        m_tab = tab;
+        if (m_glitchContent) m_glitchContent->setVisible(tab == kTabGlitch);
+        if (m_cameraContent) m_cameraContent->setVisible(tab == kTabCamera);
+        if (m_fileContent) m_fileContent->setVisible(tab == kTabFile);
+        char const* titles[] = {
+            "CubeCut - Glitch", "CubeCut - Camera", "CubeCut - File"
+        };
+        this->setTitle(titles[tab]);
+        for (size_t i = 0; i < m_tabSprites.size(); i++) {
+            m_tabSprites[i]->setColor(
+                static_cast<int>(i) == tab
+                    ? ccColor3B{120, 255, 120}
+                    : ccColor3B{255, 255, 255}
+            );
+        }
+        if (tab == kTabFile) refreshFileList();
+    }
+
+    void onTab(CCObject* sender) {
+        int tab = sender->getTag();
+        if (tab >= 0 && tab <= 2) switchTab(tab);
+    }
+
+    // Animates the square preview. Glitch mode: slice offsets / RGB
+    // ghost separation scale with Strength/RGB, shake with Shake
+    // (same math as v0.3.0, rescaled to the 120x120 square). Camera
+    // mode: the white frame cycles through zoom-in -> hold -> return,
+    // so the user sees the zoom timing before applying.
     void update(float dt) override {
         Popup::update(dt);
         if (!m_previewNode || m_previewSlices.size() < 3) return;
         m_previewTime += dt;
-
         float t = m_previewTime;
-        float strengthNorm = std::clamp(m_settings.strength / 2.f, 0.f, 1.f);
-        float rgbPx = m_settings.rgb * 0.5f; // 0..10 px
-        float shakePx = m_settings.shake * 6.f; // 0..6 px
 
-        // Whole-scene shake.
+        bool camMode = m_tab == kTabCamera;
+        for (int i = 0; i < 4; i++) {
+            if (m_frameBars[i]) m_frameBars[i]->setVisible(camMode);
+        }
+        if (m_zoomLabel) m_zoomLabel->setVisible(camMode);
+
+        if (camMode) {
+            // Zoom cycle: in (duration) -> hold (0.5s) -> back (return).
+            float cycle = m_camSettings.duration + 0.5f
+                + m_camSettings.returnSpeed;
+            if (cycle < 0.1f) cycle = 0.1f;
+            float phase = std::fmod(t, cycle);
+            float zoomFactor = m_camSettings.zoom;
+            if (phase < m_camSettings.duration) {
+                float f = phase / std::max(m_camSettings.duration, 0.01f);
+                zoomFactor = 1.f + (m_camSettings.zoom - 1.f) * f;
+            } else if (phase < m_camSettings.duration + 0.5f) {
+                zoomFactor = m_camSettings.zoom;
+            } else {
+                float f = (phase - m_camSettings.duration - 0.5f)
+                    / std::max(m_camSettings.returnSpeed, 0.01f);
+                zoomFactor = m_camSettings.zoom
+                    + (1.f - m_camSettings.zoom) * std::clamp(f, 0.f, 1.f);
+            }
+            float w = std::clamp(110.f / zoomFactor, 40.f, 140.f);
+            float h = std::clamp(110.f / zoomFactor, 40.f, 140.f);
+            // Bars are 140 long with anchor (0,0); scale them to the
+            // frame size and place them by bottom-left corner.
+            m_frameBars[0]->setScaleX(w / 140.f); // top
+            m_frameBars[0]->setPosition({60.f - w / 2.f, 60.f + h / 2.f - 2.f});
+            m_frameBars[1]->setScaleX(w / 140.f); // bottom
+            m_frameBars[1]->setPosition({60.f - w / 2.f, 60.f - h / 2.f});
+            m_frameBars[2]->setScaleY(h / 140.f); // left
+            m_frameBars[2]->setPosition({60.f - w / 2.f, 60.f - h / 2.f});
+            m_frameBars[3]->setScaleY(h / 140.f); // right
+            m_frameBars[3]->setPosition({60.f + w / 2.f - 2.f, 60.f - h / 2.f});
+            return;
+        }
+
+        float strengthNorm = std::clamp(m_settings.strength / 2.f, 0.f, 1.f);
+        float rgbPx = m_settings.rgb * 0.5f;
+        float shakePx = m_settings.shake * 6.f;
+
         m_previewNode->setPosition({
             m_previewBasePos.x + std::sin(t * 29.f) * shakePx,
             m_previewBasePos.y + std::cos(t * 23.f) * shakePx * 0.4f,
         });
 
-        constexpr float kCubeX = 187.f;
+        constexpr float kCubeX = 47.f;
         for (int i = 0; i < 3; i++) {
-            float sliceY = 10.f + i * 8.f;
-            // Slice offset: smooth wobble plus an occasional jump,
-            // both scaled by Strength so Soft barely slices and
-            // Chaos tears the cube apart.
+            float sliceY = 45.f + i * 8.f;
             float offset = std::sin(t * (11.f + i * 5.f) + i * 1.7f)
                 * strengthNorm * 8.f;
             if (std::sin(t * 2.3f + i * 2.0f) > 0.9f) {
@@ -701,6 +1108,7 @@ protected:
     }
 
     void refreshFromSettings() {
+        if (!m_strengthSlider) return;
         m_strengthSlider->setValue(std::clamp(m_settings.strength / 2.f, 0.f, 1.f));
         m_durationSlider->setValue(std::clamp((m_settings.duration - 0.1f) / 1.9f, 0.f, 1.f));
         m_shakeSlider->setValue(std::clamp(m_settings.shake, 0.f, 1.f));
@@ -716,10 +1124,43 @@ protected:
     }
 
     void refreshValueLabel() {
+        if (!m_valueLabel) return;
         m_valueLabel->setString(fmt::format(
             "Strength {:.2f}   Duration {:.2f}s   Shake {:.2f}   RGB {:.1f}",
             m_settings.strength, m_settings.duration, m_settings.shake, m_settings.rgb
         ).c_str());
+    }
+
+    void refreshCamFromSettings() {
+        if (!m_zoomSlider) return;
+        m_zoomSlider->setValue(std::clamp((m_camSettings.zoom - 0.5f) / 1.5f, 0.f, 1.f));
+        m_camDurationSlider->setValue(std::clamp((m_camSettings.duration - 0.1f) / 1.4f, 0.f, 1.f));
+        m_returnSlider->setValue(std::clamp((m_camSettings.returnSpeed - 0.1f) / 1.4f, 0.f, 1.f));
+        for (size_t i = 0; i < m_camPresetSprites.size(); i++) {
+            m_camPresetSprites[i]->setColor(
+                static_cast<int>(i) == m_camPresetIndex
+                    ? ccColor3B{120, 255, 120}
+                    : ccColor3B{255, 255, 255}
+            );
+        }
+        refreshCamValueLabel();
+    }
+
+    void refreshCamValueLabel() {
+        if (!m_camValueLabel) return;
+        m_camValueLabel->setString(fmt::format(
+            "Zoom {:.2f}x   Duration {:.2f}s   Return {:.2f}s",
+            m_camSettings.zoom, m_camSettings.duration, m_camSettings.returnSpeed
+        ).c_str());
+        if (m_zoomLabel) {
+            m_zoomLabel->setString(fmt::format("x{:.2f}", m_camSettings.zoom).c_str());
+        }
+    }
+
+    void loadGlitchSettings(GlitchSettings const& loaded) {
+        m_settings = loaded;
+        m_presetIndex = -1;
+        refreshFromSettings();
     }
 
     void onPreset(CCObject* sender) {
@@ -747,6 +1188,14 @@ protected:
         refreshFromSettings();
     }
 
+    void onCamPreset(CCObject* sender) {
+        int index = sender->getTag();
+        if (index < 0 || index >= kCamPresetCount) return;
+        m_camPresetIndex = index;
+        m_camSettings = kCamPresets[index].settings;
+        refreshCamFromSettings();
+    }
+
     void onStrength(CCObject* sender) {
         m_settings.strength = static_cast<SliderThumb*>(sender)->getValue() * 2.f;
         refreshValueLabel();
@@ -764,7 +1213,23 @@ protected:
         refreshValueLabel();
     }
 
-    void onApply(CCObject*) {
+    void onZoom(CCObject* sender) {
+        m_camSettings.zoom = 0.5f + static_cast<SliderThumb*>(sender)->getValue() * 1.5f;
+        m_camPresetIndex = -1;
+        refreshCamFromSettings();
+    }
+    void onCamDuration(CCObject* sender) {
+        m_camSettings.duration = 0.1f + static_cast<SliderThumb*>(sender)->getValue() * 1.4f;
+        m_camPresetIndex = -1;
+        refreshCamFromSettings();
+    }
+    void onReturn(CCObject* sender) {
+        m_camSettings.returnSpeed = 0.1f + static_cast<SliderThumb*>(sender)->getValue() * 1.4f;
+        m_camPresetIndex = -1;
+        refreshCamFromSettings();
+    }
+
+    void onApplyGlitch(CCObject*) {
         int groupID = applyGlitch(m_editor, m_settings);
         this->onClose(nullptr);
         if (groupID > 0) {
@@ -788,16 +1253,64 @@ protected:
         }
     }
 
+    void onApplyCamera(CCObject*) {
+        int groupID = applyCamera(m_editor, m_camSettings);
+        this->onClose(nullptr);
+        if (groupID > 0) {
+            FLAlertLayer::create(
+                "CubeCut",
+                fmt::format(
+                    "Zoom chain placed at the camera center.\n"
+                    "Zoom {:.2f}x, back to 1.0x after.\n"
+                    "Marker group: <cg>{}</c>",
+                    m_camSettings.zoom, groupID
+                ).c_str(),
+                "OK"
+            )->show();
+        } else {
+            FLAlertLayer::create(
+                "CubeCut",
+                "Could not place the zoom chain.\n"
+                "No objects were changed.",
+                "OK"
+            )->show();
+        }
+    }
+
     void onRemoveLast(CCObject*) {
-        int removed = removeLastGlitch(m_editor);
+        int removed = removeLastChain(m_editor);
         this->onClose(nullptr);
         std::string message = removed > 0
-            ? fmt::format("Removed the last glitch chain ({} triggers).", removed)
-            : "Nothing to remove.\nApply a glitch first in this editor session.";
+            ? fmt::format("Removed the last chain ({} triggers).", removed)
+            : "Nothing to remove.\nApply an effect first in this editor session.";
         FLAlertLayer::create("CubeCut", message.c_str(), "OK")->show();
     }
 
-    void onImport(CCObject*) {
+    // File tab: tap a listed file to load it into the Glitch tab.
+    void onFileSelect(CCObject* sender) {
+        int index = sender->getTag();
+        if (index < 0 || index >= static_cast<int>(m_filePaths.size())) return;
+        GlitchSettings loaded = m_settings;
+        std::string name, error;
+        if (!parseEffectFileFromPath(m_filePaths[index], loaded, name, error)) {
+            FLAlertLayer::create(
+                "CubeCut",
+                fmt::format("Import failed.\n{}\n", error).c_str(),
+                "OK"
+            )->show();
+            return;
+        }
+        loadGlitchSettings(loaded);
+        switchTab(kTabGlitch);
+        std::string message = "Effect loaded";
+        if (!name.empty()) message += fmt::format(" ({})", name);
+        message += ".\nCheck the preview, then press Apply.";
+        FLAlertLayer::create("CubeCut", message.c_str(), "OK")->show();
+    }
+
+    // File tab: fixed-path import (v0.3.0 behaviour), used when the
+    // folder scan found nothing or the file has the default name.
+    void onImportFixed(CCObject*) {
         GlitchSettings loaded = m_settings;
         std::string name, error;
         if (!parseEffectFile(loaded, name, error)) {
@@ -808,9 +1321,8 @@ protected:
             )->show();
             return;
         }
-        m_settings = loaded;
-        m_presetIndex = -1; // no built-in preset matches an import
-        refreshFromSettings();
+        loadGlitchSettings(loaded);
+        switchTab(kTabGlitch);
         std::string message = "Effect loaded";
         if (!name.empty()) message += fmt::format(" ({})", name);
         message += ".\nCheck the preview, then press Apply.";
@@ -850,8 +1362,8 @@ protected:
     }
 
 public:
-    static GlitchPopup* create(LevelEditorLayer* editor, EditorUI* editorUI) {
-        auto ret = new GlitchPopup();
+    static CubeCutPopup* create(LevelEditorLayer* editor, EditorUI* editorUI) {
+        auto ret = new CubeCutPopup();
         if (ret->init(editor, editorUI)) {
             ret->autorelease();
             return ret;
@@ -861,7 +1373,7 @@ public:
     }
 };
 
-// --- Draggable editor button ---
+// --- Draggable editor button (unchanged from v0.3.0) ---
 //
 // A plain CCNode implementing CCTargetedTouchDelegate (cocos2d-x 2.x),
 // registered with the touch dispatcher at priority -129, i.e. just
@@ -977,7 +1489,7 @@ public:
 
 class $modify(CubeCutEditorUI, EditorUI) {
     void onCubeCut(CCObject* sender) {
-        if (auto popup = GlitchPopup::create(m_editorLayer, this)) {
+        if (auto popup = CubeCutPopup::create(m_editorLayer, this)) {
             popup->show();
         }
     }
