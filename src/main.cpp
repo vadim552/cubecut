@@ -1,4 +1,17 @@
-// CubeCut v0.2.0 - first real preset: Glitch.
+// CubeCut v0.2.1 - Glitch preset + live mini preview.
+//
+// v0.2.1 changes (no new presets, trigger chain unchanged):
+//   * Layout fix: the slider-values row overlapped the RGB slider on
+//     phone screens (values label at y=78, RGB row at y=71). The popup
+//     keeps its 440x300 size (enlarging it risks overflowing the
+//     Galaxy A16 editor), but rows are re-spaced and the values label
+//     now sits clearly below all four sliders.
+//   * Live mini preview: a small animated preview strip at the top of
+//     the panel shows a cube on a level-like background. It animates
+//     with sprite offsets only (no real shaders, no level changes):
+//     glitch slicing and RGB colour split scale with Strength/RGB,
+//     shake motion scales with Shake. It loops while the panel is open
+//     and follows presets/sliders live via update().
 //
 // Pressing the CubeCut button in the editor opens a preset panel with
 // five presets and four sliders. Apply places a native GD trigger chain
@@ -241,6 +254,17 @@ protected:
     CCLabelBMFont* m_valueLabel = nullptr;
     std::vector<ButtonSprite*> m_presetSprites;
 
+    // Live mini preview (sprite offsets only, no shaders, no level
+    // changes). The cube is three horizontal strips so the glitch can
+    // slice them apart; cyan/magenta ghosts behind each strip show the
+    // RGB split. All positions are relative to m_previewNode.
+    CCNode* m_previewNode = nullptr;
+    CCPoint m_previewBasePos = {20.f, 238.f};
+    std::vector<CCLayerColor*> m_previewSlices;
+    std::vector<CCLayerColor*> m_previewGhostsCyan;
+    std::vector<CCLayerColor*> m_previewGhostsMagenta;
+    float m_previewTime = 0.f;
+
     bool init(LevelEditorLayer* editor) {
         if (!Popup::init(440.f, 300.f)) return false;
         m_editor = editor;
@@ -251,7 +275,58 @@ protected:
         menu->setPosition({0.f, 0.f});
         m_mainLayer->addChild(menu, 10);
 
-        // Preset buttons in one row.
+        // --- Live mini preview strip (top, y 238..278, 40 high) ---
+        // Title sits above ~285, so the strip clears it. The scene is
+        // a dark sky band, a green ground strip and a cube built from
+        // three slices, so glitch offsets read as screen slicing.
+        m_previewNode = CCNode::create();
+        m_previewNode->setPosition(m_previewBasePos);
+        m_mainLayer->addChild(m_previewNode, 5);
+
+        auto sky = CCLayerColor::create(ccc4(38, 58, 118, 255), 400.f, 40.f);
+        sky->setPosition({0.f, 0.f});
+        m_previewNode->addChild(sky, 0);
+
+        auto ground = CCLayerColor::create(ccc4(64, 168, 84, 255), 400.f, 8.f);
+        ground->setPosition({0.f, 0.f});
+        m_previewNode->addChild(ground, 1);
+
+        // A couple of static background blocks so the scene reads as a
+        // level, not an empty bar.
+        auto block1 = CCLayerColor::create(ccc4(90, 110, 190, 255), 22.f, 18.f);
+        block1->setPosition({60.f, 8.f});
+        m_previewNode->addChild(block1, 1);
+        auto block2 = CCLayerColor::create(ccc4(90, 110, 190, 255), 22.f, 12.f);
+        block2->setPosition({330.f, 8.f});
+        m_previewNode->addChild(block2, 1);
+
+        // Cube: 26x24, made of three 8-high slices at y 10/18/26.
+        // Ghosts are added first so the solid slice draws on top.
+        constexpr float kCubeX = 187.f;
+        for (int i = 0; i < 3; i++) {
+            float sliceY = 10.f + i * 8.f;
+            auto ghostC = CCLayerColor::create(ccc4(0, 220, 255, 255), 26.f, 8.f);
+            ghostC->setOpacity(110);
+            ghostC->setPosition({kCubeX, sliceY});
+            m_previewNode->addChild(ghostC, 2);
+            m_previewGhostsCyan.push_back(ghostC);
+
+            auto ghostM = CCLayerColor::create(ccc4(255, 0, 200, 255), 26.f, 8.f);
+            ghostM->setOpacity(110);
+            ghostM->setPosition({kCubeX, sliceY});
+            m_previewNode->addChild(ghostM, 2);
+            m_previewGhostsMagenta.push_back(ghostM);
+
+            auto slice = CCLayerColor::create(ccc4(255, 205, 0, 255), 26.f, 8.f);
+            slice->setPosition({kCubeX, sliceY});
+            m_previewNode->addChild(slice, 3);
+            m_previewSlices.push_back(slice);
+        }
+        // Loop the preview while the panel is open. update() reads
+        // m_settings every frame, so presets/sliders update it live.
+        this->scheduleUpdate();
+
+        // --- Preset buttons in one row (y 212) ---
         float presetStep = (size.width - 40.f) / kPresetCount;
         for (int i = 0; i < kPresetCount; i++) {
             auto spr = ButtonSprite::create(
@@ -262,12 +337,13 @@ protected:
                 spr, this, menu_selector(GlitchPopup::onPreset)
             );
             btn->setTag(i);
-            btn->setPosition({20.f + presetStep * (i + 0.5f), size.height - 70.f});
+            btn->setPosition({20.f + presetStep * (i + 0.5f), 212.f});
             menu->addChild(btn);
             m_presetSprites.push_back(spr);
         }
 
-        // Sliders: label on the left, native GD slider on the right.
+        // --- Sliders (y 178 / 150 / 122 / 94, 28 apart) ---
+        // Label on the left, native GD slider on the right.
         struct Row {
             char const* label;
             Slider** slot;
@@ -279,7 +355,7 @@ protected:
             {"Shake",    &m_shakeSlider,    menu_selector(GlitchPopup::onShake)},
             {"RGB",      &m_rgbSlider,      menu_selector(GlitchPopup::onRGB)},
         };
-        float rowY = size.height - 115.f;
+        float rowY = 178.f;
         for (auto const& row : rows) {
             auto label = CCLabelBMFont::create(row.label, "bigFont.fnt");
             label->setScale(0.5f);
@@ -291,37 +367,82 @@ protected:
             slider->setPosition({size.width / 2.f + 55.f, rowY});
             m_mainLayer->addChild(slider);
             *row.slot = slider;
-            rowY -= 38.f;
+            rowY -= 28.f;
         }
 
+        // --- Values row (y 66): clearly below the RGB slider (y 94) ---
+        // RGB slider thumb spans roughly y 85..103; the label spans
+        // roughly y 60..72, leaving a ~13-unit clear gap. This is the
+        // v0.2.0 bug fix: previously the label sat at y 78, on top of
+        // the RGB row at y 71.
         m_valueLabel = CCLabelBMFont::create("", "chatFont.fnt");
         m_valueLabel->setScale(0.85f);
-        m_valueLabel->setPosition({size.width / 2.f, 78.f});
+        m_valueLabel->setPosition({size.width / 2.f, 66.f});
         m_mainLayer->addChild(m_valueLabel);
 
+        // --- Buttons (y 32, clear of the values row) ---
         auto applyBtn = textButton(
             "Apply", 110, "GJ_button_01.png", 0.7f,
             this, menu_selector(GlitchPopup::onApply)
         );
-        applyBtn->setPosition({size.width / 2.f - 125.f, 38.f});
+        applyBtn->setPosition({size.width / 2.f - 125.f, 32.f});
         menu->addChild(applyBtn);
 
         auto removeBtn = textButton(
             "Remove last", 110, "GJ_button_04.png", 0.55f,
             this, menu_selector(GlitchPopup::onRemoveLast)
         );
-        removeBtn->setPosition({size.width / 2.f, 38.f});
+        removeBtn->setPosition({size.width / 2.f, 32.f});
         menu->addChild(removeBtn);
 
         auto cancelBtn = textButton(
             "Cancel", 110, "GJ_button_04.png", 0.7f,
             this, menu_selector(GlitchPopup::onCancel)
         );
-        cancelBtn->setPosition({size.width / 2.f + 125.f, 38.f});
+        cancelBtn->setPosition({size.width / 2.f + 125.f, 32.f});
         menu->addChild(cancelBtn);
 
         refreshFromSettings();
         return true;
+    }
+
+    // Animates the mini preview. Pure sprite-offset animation: slice
+    // offsets and RGB ghost separation scale with Strength/RGB, whole
+    // preview shake scales with Shake. Runs every frame while the
+    // popup is open; cocos unschedules it when the popup is removed.
+    void update(float dt) override {
+        Popup::update(dt);
+        if (!m_previewNode || m_previewSlices.size() < 3) return;
+        m_previewTime += dt;
+
+        float t = m_previewTime;
+        float strengthNorm = std::clamp(m_settings.strength / 2.f, 0.f, 1.f);
+        float rgbPx = m_settings.rgb * 0.5f; // 0..10 px
+        float shakePx = m_settings.shake * 6.f; // 0..6 px
+
+        // Whole-scene shake.
+        m_previewNode->setPosition({
+            m_previewBasePos.x + std::sin(t * 29.f) * shakePx,
+            m_previewBasePos.y + std::cos(t * 23.f) * shakePx * 0.4f,
+        });
+
+        constexpr float kCubeX = 187.f;
+        for (int i = 0; i < 3; i++) {
+            float sliceY = 10.f + i * 8.f;
+            // Slice offset: smooth wobble plus an occasional jump,
+            // both scaled by Strength so Soft barely slices and
+            // Chaos tears the cube apart.
+            float offset = std::sin(t * (11.f + i * 5.f) + i * 1.7f)
+                * strengthNorm * 8.f;
+            if (std::sin(t * 2.3f + i * 2.0f) > 0.9f) {
+                offset += 14.f * strengthNorm * (i % 2 ? 1.f : -1.f);
+            }
+            m_previewSlices[i]->setPosition({kCubeX + offset, sliceY});
+            m_previewGhostsCyan[i]->setPosition(
+                {kCubeX + offset * 0.6f - rgbPx, sliceY});
+            m_previewGhostsMagenta[i]->setPosition(
+                {kCubeX + offset * 0.6f + rgbPx, sliceY});
+        }
     }
 
     void refreshFromSettings() {
