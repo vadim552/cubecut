@@ -2,7 +2,7 @@
 
 One-click trigger effect presets for Geometry Dash creators — a Geode mod by Sharlai.
 
-**Status:** v0.2.0. The CubeCut editor button opens the Glitch preset panel (Soft / Drop / VHS / Cyberpunk / Chaos, strength / duration / shake / RGB sliders). Apply places a native Glitch + Chromatic Glitch + Shake chain at the camera center with shader-off triggers, a free marker Group ID, and editor-undo registration; "Remove last" deletes the chain.
+**Status:** v0.2.1. The CubeCut editor button opens the Glitch preset panel (Soft / Drop / VHS / Cyberpunk / Chaos, strength / duration / shake / RGB sliders) with a live animated mini preview at the top showing the current preset/sliders. Apply places a native Glitch + Chromatic Glitch + Shake chain at the camera center with shader-off triggers, a free marker Group ID, and editor-undo registration; "Remove last" deletes the chain. v0.2.1 also fixes the v0.2.0 layout bug where the values row overlapped the RGB slider.
 
 **Target:** Geometry Dash 2.2091, Geode 6.1.0, Android64 (arm64-v8a). Tested device: Samsung Galaxy A16 (SM-A165F).
 
