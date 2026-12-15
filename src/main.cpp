@@ -1,5 +1,26 @@
-// CubeCut v0.4.1 - Layout fix + dark neon redesign of the v0.4.0
-// tabbed panel (no new features, no trigger changes).
+// CubeCut v0.5.0 - Camera tab grows Rotate + Offset modes, plus a
+// new Spawn tab (v0.4.1 panel, glitch chain, file browser, drag
+// button and copy are unchanged).
+//
+// v0.5.0 changes:
+//   * Camera tab: a mode selector (Zoom / Rotate / Offset) above the
+//     sliders. Zoom mode is exactly the v0.4.0 behaviour. Rotate mode
+//     places a Camera Rotate trigger (2015) + a reset to 0 deg; Offset
+//     mode places a Camera Offset trigger (1916) + a reset to 0, 0.
+//     Each mode has its own presets and slider labels, and the square
+//     preview animates the mode (frame zoom / node rotation / frame
+//     shift). All modes share the free Group ID marker + Paste undo
+//     and the shared Remove of the glitch/camera chains.
+//   * New Spawn tab: GROUP (1..999) and DELAY (0..3 s) sliders; Apply
+//     places one Spawn trigger (1268) that spawns the chosen group
+//     after the delay, with the same marker Group ID + Paste undo.
+//     Spawn is one-shot, so there is no reset trigger.
+//   * Tabs are now four (Glitch / Camera / File / Spawn), buttons at
+//     y 228/188/148/108.
+//   * Trigger IDs/keys for Rotate (2015), Offset (1916) and Spawn
+//     (1268) are verified from gd-info-explorer + gmdbuilder tables
+//     (see the trigger-data comment below and the README); first test
+//     of the new chains should still be on a copy of a level.
 //
 // v0.4.1 changes (from Sharlai's v0.4.0 phone screenshot):
 //   * Tab buttons no longer sit on the preset/slider rows: they are
@@ -48,18 +69,35 @@
 //     fallback .json) stays as the "Import" button on the File tab for
 //     when the folder scan finds nothing. Friendly alert if no files.
 //
-// Zoom trigger data (see README for the verification notes):
-//   Object ID 1913 - NOT independently verified against a second
-//     authoritative source (see the v0.4.0 report); it comes from the
-//     dashcode object-ID table, whose other entries (checkpoint 2063,
-//     rotate 1346, alpha 1007, toggle 1049, end 3600) are all known
-//     correct, and it fits the 2.2 ID range (1912 = Reverse, 1913 =
-//     Zoom, both added in the 2.2 SubZero leak). MUST be play-tested
-//     on the phone: if Apply places a wrong object, this ID is wrong.
-//   Property keys (verified, gd-info-explorer /props):
+// Zoom trigger data (verified, gd-info-explorer + gmdbuilder):
+//   Object ID 1913 - Camera Zoom trigger. Property keys:
 //     CameraZoomTrigger inherits Trigger: time = 10, zoom = 371,
 //     easing = 30, easing rate = 85. We set only 10 and 371 (default
 //     easing); the reset trigger sets zoom back to 1.0.
+//
+// Rotate trigger data (verified, gd-info-explorer + gmdbuilder):
+//   Object ID 2015 - Camera Rotate trigger. Property keys:
+//     time = 10 (float, seconds), degrees = 68 (float),
+//     add = 70 (bool; false = absolute angle, true = add to current),
+//     snap360 = 394 (bool; false). We always set add = false and
+//     snap360 = false, so the angle is absolute. The reset trigger
+//     sets degrees back to 0 with add = false.
+//
+// Offset trigger data (verified, gd-info-explorer + gmdbuilder):
+//   Object ID 1916 - Camera Offset trigger. Property keys:
+//     time = 10 (float, seconds), offset X = 28 (int, units;
+//     10 units = 1 block), offset Y = 29 (int). The reset trigger
+//     sets X = 0, Y = 0 over a fixed 0.5 s (no return slider in
+//     Offset mode).
+//
+// Spawn trigger data (verified, gd-info-explorer + gmdbuilder):
+//   Object ID 1268 - Spawn trigger. Property keys:
+//     target group = 51 (int), delay = 63 (float, seconds).
+//   One-shot: no reset trigger.
+//
+// NOT added in v0.5.0 (deliberately): Camera Guide is editor-only
+// (no gameplay effect), Camera Edge key 164 encoding is unknown,
+// Camera Mode ranges are unknown, Reverse is out of scope.
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/EditorUI.hpp>
@@ -86,11 +124,30 @@ namespace {
 constexpr int kShakeTriggerID = 1520;
 constexpr int kGlitchTriggerID = 2909;
 constexpr int kChromaticGlitchTriggerID = 2911;
-// See the header comment: 1913 is the best-supported Zoom trigger ID
-// found, but it is NOT yet confirmed by a phone play-test.
+// See the header comment: 1913 is the Zoom trigger ID.
 constexpr int kZoomTriggerID = 1913;
 constexpr int kZoomKeyTime = 10;  // CameraZoomTrigger "time"
 constexpr int kZoomKeyValue = 371; // CameraZoomTrigger "zoom"
+
+// Camera Rotate trigger (2015): time = 10, degrees = 68,
+// add = 70 (bool, false = absolute), snap360 = 394 (bool, false).
+constexpr int kRotateTriggerID = 2015;
+constexpr int kRotateKeyTime = 10;
+constexpr int kRotateKeyDegrees = 68;
+constexpr int kRotateKeyAdd = 70;
+constexpr int kRotateKeySnap360 = 394;
+
+// Camera Offset trigger (1916): time = 10, offset X = 28 (int,
+// 10 units = 1 block), offset Y = 29 (int).
+constexpr int kOffsetTriggerID = 1916;
+constexpr int kOffsetKeyTime = 10;
+constexpr int kOffsetKeyX = 28;
+constexpr int kOffsetKeyY = 29;
+
+// Spawn trigger (1268): target group = 51 (int), delay = 63 (s).
+constexpr int kSpawnTriggerID = 1268;
+constexpr int kSpawnKeyTarget = 51;
+constexpr int kSpawnKeyDelay = 63;
 
 // GD grid: one block is 30 units. Normal (1x) cube speed is about
 // 311 units/second, so off/reset triggers are placed duration * 311
@@ -162,6 +219,56 @@ constexpr CamPreset kCamPresets[] = {
     {"ZoomOut", {0.70f, 0.60f, 0.80f}},
 };
 constexpr int kCamPresetCount = sizeof(kCamPresets) / sizeof(kCamPresets[0]);
+
+// Camera Rotate mode (v0.5.0): angle -180..180 deg, duration and
+// return 0.1..1.5 s. The reset trigger returns to 0 deg.
+struct RotateSettings {
+    float angle = 15.f;       // -180..180, absolute camera angle
+    float duration = 0.5f;    // 0.1..1.5 s, time to reach the angle
+    float returnSpeed = 0.5f; // 0.1..1.5 s, time to return to 0 deg
+};
+
+struct RotatePreset {
+    char const* name;
+    RotateSettings settings;
+};
+
+constexpr RotatePreset kRotatePresets[] = {
+    {"Tilt 15",  {15.f,  0.50f, 0.50f}},
+    {"Spin 45",  {45.f,  0.80f, 0.80f}},
+    {"Tilt -20", {-20.f, 0.50f, 0.50f}},
+};
+constexpr int kRotatePresetCount =
+    sizeof(kRotatePresets) / sizeof(kRotatePresets[0]);
+
+// Camera Offset mode (v0.5.0): X/Y -300..300 units (10 units =
+// 1 block), duration 0.1..1.5 s. No return slider: the reset trigger
+// returns to 0, 0 over a fixed 0.5 s.
+struct OffsetSettings {
+    float offsetX = -60.f; // -300..300 units
+    float offsetY = 0.f;   // -300..300 units
+    float duration = 0.5f; // 0.1..1.5 s, time to reach the offset
+};
+
+struct OffsetPreset {
+    char const* name;
+    OffsetSettings settings;
+};
+
+constexpr OffsetPreset kOffsetPresets[] = {
+    {"Shift Left", {-60.f, 0.f,  0.50f}},
+    {"Shift Up",   {0.f,   60.f, 0.50f}},
+    {"Shake",      {30.f,  0.f,  0.30f}},
+};
+constexpr int kOffsetPresetCount =
+    sizeof(kOffsetPresets) / sizeof(kOffsetPresets[0]);
+
+// Spawn tab (v0.5.0): one Spawn trigger (1268) that spawns the
+// objects in the chosen group after the delay.
+struct SpawnSettings {
+    int group = 1;      // 1..999, target group to spawn
+    float delay = 0.f;  // 0..3 s before the spawn fires
+};
 
 // Last chain placed by CubeCut in this editor session, for "Remove".
 // The group ID is allocated fresh (free) at apply time, so scanning
@@ -235,7 +342,7 @@ void saveButtonPosition(CCPoint pos) {
 //     "rgb": 10,            // 0..20
 //     "lineStrength": 0.4   // 0..1
 //   }
-// Only "glitch" is supported in v0.4.1.
+// Only "glitch" is supported in v0.5.0.
 bool parseEffectJson(
     matjson::Value const& json, GlitchSettings& out, std::string& name,
     std::string& error
@@ -243,7 +350,7 @@ bool parseEffectJson(
     auto effect = json["effect"].as<std::string>().unwrapOr("glitch");
     if (effect != "glitch") {
         error = "This file is not a glitch effect.\n"
-                "v0.4.1 only supports \"effect\": \"glitch\".";
+                "v0.5.0 only supports \"effect\": \"glitch\".";
         return false;
     }
     name = json["name"].as<std::string>().unwrapOr("");
@@ -419,6 +526,7 @@ CopyResult copyFromSelected(
     }
     return result;
 }
+
 // One object in level-string format: "1,<id>,2,<x>,3,<y>,57,<group>,..."
 std::string objectString(
     int objectID, float x, float y, int groupID,
@@ -516,8 +624,7 @@ int applyGlitch(LevelEditorLayer* editor, GlitchSettings const& s) {
 // `duration`), then a reset Zoom trigger (back to 1.0x over
 // `returnSpeed`) placed duration + 0.5s later at 1x speed, so the zoom
 // holds for half a second at its peak. Easing is left at the trigger
-// default (keys 30/85 not set). If the Zoom object ID (1913) is wrong,
-// this will place a wrong object - see the header comment.
+// default (keys 30/85 not set).
 int applyCamera(LevelEditorLayer* editor, CameraSettings const& s) {
     if (!editor) return 0;
 
@@ -555,6 +662,142 @@ int applyCamera(LevelEditorLayer* editor, CameraSettings const& s) {
     log::info(
         "CubeCut: placed zoom chain ({} objects, group {}, zoom {}, x {} -> {})",
         created->count(), groupID, s.zoom, startX, offX
+    );
+    return groupID;
+}
+
+// Places the camera rotate chain (v0.5.0). Returns the marker group
+// ID, or 0. Chain: one Rotate trigger (2015) at the camera center
+// (rotates to `angle` over `duration`, absolute angle: add = false,
+// snap360 = false), then a reset Rotate trigger (back to 0 deg over
+// `returnSpeed`) placed duration + 0.5s later at 1x speed, so the
+// rotation holds for half a second at its peak.
+int applyRotate(LevelEditorLayer* editor, RotateSettings const& s) {
+    if (!editor) return 0;
+
+    int groupID = editor->getNextFreeGroupID({});
+    if (groupID <= 0) return 0;
+
+    auto anchor = anchorPosition(editor);
+    float startX = anchor.x;
+    float y = anchor.y;
+    constexpr float kRotateHoldSeconds = 0.5f;
+    float offX = snapToGrid(
+        startX + (s.duration + kRotateHoldSeconds) * kNormalSpeedUnitsPerSecond
+    );
+    if (offX <= startX) offX = startX + kBlockSize;
+
+    std::string objects;
+    objects += objectString(kRotateTriggerID, startX, y, groupID, {
+        {kRotateKeyTime, s.duration},
+        {kRotateKeyDegrees, s.angle},
+        {kRotateKeyAdd, 0.f},
+        {kRotateKeySnap360, 0.f},
+    });
+    objects += objectString(kRotateTriggerID, offX, y + kBlockSize, groupID, {
+        {kRotateKeyTime, s.returnSpeed},
+        {kRotateKeyDegrees, 0.f},
+        {kRotateKeyAdd, 0.f},
+        {kRotateKeySnap360, 0.f},
+    });
+
+    auto created = editor->createObjectsFromString(objects, false, true);
+    if (!created || created->count() == 0) return 0;
+
+    editor->addToUndoList(
+        UndoObject::createWithArray(created, UndoCommand::Paste), false
+    );
+
+    g_lastGroupID = groupID;
+    g_lastEditor = editor;
+    log::info(
+        "CubeCut: placed rotate chain ({} objects, group {}, angle {}, x {} -> {})",
+        created->count(), groupID, s.angle, startX, offX
+    );
+    return groupID;
+}
+
+// Places the camera offset chain (v0.5.0). Returns the marker group
+// ID, or 0. Chain: one Offset trigger (1916) at the camera center
+// (shifts the camera by offsetX/offsetY over `duration`), then a
+// reset Offset trigger (back to 0, 0 over a fixed 0.5 s) placed
+// duration + 0.5s later at 1x speed, so the offset holds for half a
+// second at its peak. There is no return slider in Offset mode.
+int applyOffset(LevelEditorLayer* editor, OffsetSettings const& s) {
+    if (!editor) return 0;
+
+    int groupID = editor->getNextFreeGroupID({});
+    if (groupID <= 0) return 0;
+
+    auto anchor = anchorPosition(editor);
+    float startX = anchor.x;
+    float y = anchor.y;
+    constexpr float kOffsetHoldSeconds = 0.5f;
+    constexpr float kOffsetResetSeconds = 0.5f;
+    float offX = snapToGrid(
+        startX + (s.duration + kOffsetHoldSeconds) * kNormalSpeedUnitsPerSecond
+    );
+    if (offX <= startX) offX = startX + kBlockSize;
+
+    std::string objects;
+    objects += objectString(kOffsetTriggerID, startX, y, groupID, {
+        {kOffsetKeyTime, s.duration},
+        {kOffsetKeyX, s.offsetX},
+        {kOffsetKeyY, s.offsetY},
+    });
+    objects += objectString(kOffsetTriggerID, offX, y + kBlockSize, groupID, {
+        {kOffsetKeyTime, kOffsetResetSeconds},
+        {kOffsetKeyX, 0.f},
+        {kOffsetKeyY, 0.f},
+    });
+
+    auto created = editor->createObjectsFromString(objects, false, true);
+    if (!created || created->count() == 0) return 0;
+
+    editor->addToUndoList(
+        UndoObject::createWithArray(created, UndoCommand::Paste), false
+    );
+
+    g_lastGroupID = groupID;
+    g_lastEditor = editor;
+    log::info(
+        "CubeCut: placed offset chain ({} objects, group {}, x {} y {}, x {} -> {})",
+        created->count(), groupID, s.offsetX, s.offsetY, startX, offX
+    );
+    return groupID;
+}
+
+// Places one Spawn trigger (v0.5.0). Returns the marker group ID, or
+// 0. The trigger spawns the objects in `group` after `delay` seconds.
+// One-shot: there is no reset trigger. The marker group is a fresh
+// free Group ID, like every other chain, so Remove and undo work the
+// same way; the spawned target group is the user-chosen one.
+int applySpawn(LevelEditorLayer* editor, SpawnSettings const& s) {
+    if (!editor) return 0;
+
+    int groupID = editor->getNextFreeGroupID({});
+    if (groupID <= 0) return 0;
+
+    auto anchor = anchorPosition(editor);
+
+    std::string objects;
+    objects += objectString(kSpawnTriggerID, anchor.x, anchor.y, groupID, {
+        {kSpawnKeyTarget, static_cast<float>(s.group)},
+        {kSpawnKeyDelay, s.delay},
+    });
+
+    auto created = editor->createObjectsFromString(objects, false, true);
+    if (!created || created->count() == 0) return 0;
+
+    editor->addToUndoList(
+        UndoObject::createWithArray(created, UndoCommand::Paste), false
+    );
+
+    g_lastGroupID = groupID;
+    g_lastEditor = editor;
+    log::info(
+        "CubeCut: placed spawn trigger (group {}, target group {}, delay {})",
+        groupID, s.group, s.delay
     );
     return groupID;
 }
@@ -609,7 +852,8 @@ CCMenuItemSpriteExtra* textButton(
 //   * Square preview: left, 120x120 at (18, 158), top clears title.
 //   * Tabs: smaller column on the right edge, x ~410, y 228/188/148
 //     (v0.4.1: staggered between the preset/slider rows, so they no
-//     longer sit on the preset rows). Button 52x24, scale 0.42.
+//     longer sit on the preset rows) and y 108 for the v0.5.0 Spawn
+//     tab. Button 52x24, scale 0.42.
 //   * Content area: x 150..380. Sliders centered x 295, scale 0.7
 //     (v0.4.1: moved right so the track clears the short labels
 //     "STR"/"DUR"/"SHAKE"/"RGB" at x 152). Each tab is a CCNode with
@@ -621,7 +865,10 @@ CCMenuItemSpriteExtra* textButton(
 //     (see buildTheme()), cyan border + magenta line under the title;
 //     title and close button lifted to z 10; content nodes are z 5,
 //     menus z 10, so nothing else needs a z-order change.
-enum Tab { kTabGlitch = 0, kTabCamera = 1, kTabFile = 2 };
+enum Tab { kTabGlitch = 0, kTabCamera = 1, kTabFile = 2, kTabSpawn = 3 };
+
+// Camera tab effect mode (v0.5.0): Zoom (v0.4.0), Rotate, Offset.
+enum CamMode { kCamModeZoom = 0, kCamModeRotate = 1, kCamModeOffset = 2 };
 
 class CubeCutPopup : public Popup {
 protected:
@@ -631,12 +878,24 @@ protected:
 
     GlitchSettings m_settings = kPresets[1].settings; // Drop
     int m_presetIndex = 1;
+    // Camera tab: one settings struct + preset index per mode; the
+    // mode keeps its own values when switching between Zoom/Rotate/
+    // Offset, so nothing is lost.
+    int m_camMode = kCamModeZoom;
     CameraSettings m_camSettings = kCamPresets[0].settings; // Smooth
     int m_camPresetIndex = 0;
+    RotateSettings m_rotateSettings = kRotatePresets[0].settings; // Tilt 15
+    int m_rotatePresetIndex = 0;
+    OffsetSettings m_offsetSettings = kOffsetPresets[0].settings; // Shift Left
+    int m_offsetPresetIndex = 0;
+
+    // Spawn tab settings.
+    SpawnSettings m_spawnSettings{1, 0.f};
 
     CCNode* m_glitchContent = nullptr;
     CCNode* m_cameraContent = nullptr;
     CCNode* m_fileContent = nullptr;
+    CCNode* m_spawnContent = nullptr;
     std::vector<ButtonSprite*> m_tabSprites;
 
     Slider* m_strengthSlider = nullptr;
@@ -646,11 +905,27 @@ protected:
     CCLabelBMFont* m_valueLabel = nullptr;
     std::vector<ButtonSprite*> m_presetSprites;
 
+    // The three camera sliders are shared slots: slider 1 is ZOOM /
+    // ANGLE / X, slider 2 is DUR / DUR / Y, slider 3 is RETURN /
+    // RETURN / DUR, depending on the active camera mode. The labels
+    // are updated by refreshCamMode().
     Slider* m_zoomSlider = nullptr;
     Slider* m_camDurationSlider = nullptr;
     Slider* m_returnSlider = nullptr;
+    CCLabelBMFont* m_camLabel1 = nullptr;
+    CCLabelBMFont* m_camLabel2 = nullptr;
+    CCLabelBMFont* m_camLabel3 = nullptr;
     CCLabelBMFont* m_camValueLabel = nullptr;
-    std::vector<ButtonSprite*> m_camPresetSprites;
+    CCLabelBMFont* m_camNoteLabel = nullptr;
+    std::vector<ButtonSprite*> m_camModeSprites;
+    std::vector<CCMenuItemSpriteExtra*> m_zoomPresetBtns;
+    std::vector<CCMenuItemSpriteExtra*> m_rotatePresetBtns;
+    std::vector<CCMenuItemSpriteExtra*> m_offsetPresetBtns;
+
+    // Spawn tab controls.
+    Slider* m_groupSlider = nullptr;
+    Slider* m_delaySlider = nullptr;
+    CCLabelBMFont* m_spawnValueLabel = nullptr;
 
     // File tab: scanned *.cubecut / *.json paths in Downloads.
     CCNode* m_fileListNode = nullptr;
@@ -687,14 +962,17 @@ protected:
         m_glitchContent = buildGlitchContent();
         m_cameraContent = buildCameraContent();
         m_fileContent = buildFileContent();
+        m_spawnContent = buildSpawnContent();
         m_mainLayer->addChild(m_glitchContent, 5);
         m_mainLayer->addChild(m_cameraContent, 5);
         m_mainLayer->addChild(m_fileContent, 5);
+        m_mainLayer->addChild(m_spawnContent, 5);
 
         this->scheduleUpdate();
         switchTab(kTabGlitch);
         refreshFromSettings();
-        refreshCamFromSettings();
+        refreshCamMode();
+        refreshSpawnFromSettings();
         return true;
     }
 
@@ -836,8 +1114,8 @@ protected:
         auto menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
         m_mainLayer->addChild(menu, 10);
-        char const* names[] = {"Glitch", "Camera", "File"};
-        for (int i = 0; i < 3; i++) {
+        char const* names[] = {"Glitch", "Camera", "File", "Spawn"};
+        for (int i = 0; i < 4; i++) {
             auto spr = ButtonSprite::create(
                 names[i], 52, true, "bigFont.fnt",
                 "GJ_button_04.png", 24.f, 0.42f
@@ -941,10 +1219,37 @@ protected:
     }
 
     // --- Camera tab content ---
+    //
+    // Layout (v0.5.0): mode selector row at y 245 (Zoom / Rotate /
+    // Offset), preset row at y 215 (one row per mode, only the active
+    // mode's row is visible), three shared sliders at y 180/153/126
+    // whose labels and meaning follow the mode:
+    //   Zoom:   ZOOM 0.5..2.0x / DUR 0.1..1.5 s / RETURN 0.1..1.5 s
+    //   Rotate: ANGLE -180..180 deg / DUR / RETURN
+    //   Offset: X -300..300 / Y -300..300 / DUR (no return slider;
+    //           the reset returns to 0, 0 over a fixed 0.5 s)
+    // Value label at y 95, note at y 70, buttons at y 32.
     CCNode* buildCameraContent() {
         CCMenu* menu = nullptr;
         auto node = newContentNode(menu);
 
+        // Mode selector: Zoom / Rotate / Offset, y 245.
+        char const* modes[] = {"Zoom", "Rotate", "Offset"};
+        for (int i = 0; i < 3; i++) {
+            auto spr = ButtonSprite::create(
+                modes[i], 62, true, "bigFont.fnt",
+                "GJ_button_04.png", 26.f, 0.4f
+            );
+            auto btn = CCMenuItemSpriteExtra::create(
+                spr, this, menu_selector(CubeCutPopup::onCamMode)
+            );
+            btn->setTag(i);
+            btn->setPosition({185.f + i * 75.f, 245.f});
+            menu->addChild(btn);
+            m_camModeSprites.push_back(spr);
+        }
+
+        // Zoom presets (v0.4.0 behaviour), y 215.
         for (int i = 0; i < kCamPresetCount; i++) {
             auto spr = ButtonSprite::create(
                 kCamPresets[i].name, 52, true, "bigFont.fnt",
@@ -954,22 +1259,54 @@ protected:
                 spr, this, menu_selector(CubeCutPopup::onCamPreset)
             );
             btn->setTag(i);
-            btn->setPosition({172.f + i * 55.f, 245.f});
+            btn->setPosition({172.f + i * 55.f, 215.f});
             menu->addChild(btn);
-            m_camPresetSprites.push_back(spr);
+            m_zoomPresetBtns.push_back(btn);
+        }
+
+        // Rotate presets, y 215 (same row, hidden unless Rotate mode).
+        for (int i = 0; i < kRotatePresetCount; i++) {
+            auto spr = ButtonSprite::create(
+                kRotatePresets[i].name, 62, true, "bigFont.fnt",
+                "GJ_button_04.png", 26.f, 0.4f
+            );
+            auto btn = CCMenuItemSpriteExtra::create(
+                spr, this, menu_selector(CubeCutPopup::onCamPreset)
+            );
+            btn->setTag(i);
+            btn->setPosition({185.f + i * 75.f, 215.f});
+            menu->addChild(btn);
+            m_rotatePresetBtns.push_back(btn);
+        }
+
+        // Offset presets, y 215 (same row, hidden unless Offset mode).
+        // Slightly smaller text so "Shift Left" fits the 62-wide button.
+        for (int i = 0; i < kOffsetPresetCount; i++) {
+            auto spr = ButtonSprite::create(
+                kOffsetPresets[i].name, 62, true, "bigFont.fnt",
+                "GJ_button_04.png", 26.f, 0.36f
+            );
+            auto btn = CCMenuItemSpriteExtra::create(
+                spr, this, menu_selector(CubeCutPopup::onCamPreset)
+            );
+            btn->setTag(i);
+            btn->setPosition({185.f + i * 75.f, 215.f});
+            menu->addChild(btn);
+            m_offsetPresetBtns.push_back(btn);
         }
 
         struct Row {
             char const* label;
             Slider** slot;
             SEL_MenuHandler selector;
+            CCLabelBMFont** labelSlot;
         };
         Row rows[] = {
-            {"ZOOM",     &m_zoomSlider,       menu_selector(CubeCutPopup::onZoom)},
-            {"DUR",      &m_camDurationSlider, menu_selector(CubeCutPopup::onCamDuration)},
-            {"RETURN",   &m_returnSlider,     menu_selector(CubeCutPopup::onReturn)},
+            {"ZOOM",   &m_zoomSlider,        menu_selector(CubeCutPopup::onCamSlider1), &m_camLabel1},
+            {"DUR",    &m_camDurationSlider, menu_selector(CubeCutPopup::onCamSlider2), &m_camLabel2},
+            {"RETURN", &m_returnSlider,      menu_selector(CubeCutPopup::onCamSlider3), &m_camLabel3},
         };
-        float rowY = 195.f;
+        float rowY = 180.f;
         for (auto const& row : rows) {
             auto label = CCLabelBMFont::create(row.label, "bigFont.fnt");
             label->setScale(0.5f);
@@ -977,6 +1314,7 @@ protected:
             label->setAnchorPoint({0.f, 0.5f});
             label->setPosition({152.f, rowY});
             node->addChild(label);
+            *row.labelSlot = label;
 
             auto slider = Slider::create(this, row.selector, 0.7f);
             slider->setPosition({295.f, rowY});
@@ -988,15 +1326,15 @@ protected:
         m_camValueLabel = CCLabelBMFont::create("", "chatFont.fnt");
         m_camValueLabel->setScale(0.85f);
         m_camValueLabel->setColor(kThemeLightCyan);
-        m_camValueLabel->setPosition({262.f, 108.f});
+        m_camValueLabel->setPosition({262.f, 95.f});
         node->addChild(m_camValueLabel);
 
-        auto note = CCLabelBMFont::create(
+        m_camNoteLabel = CCLabelBMFont::create(
             "Zoom resets to 1.0x after the effect.", "chatFont.fnt"
         );
-        note->setScale(0.65f);
-        note->setPosition({262.f, 82.f});
-        node->addChild(note);
+        m_camNoteLabel->setScale(0.65f);
+        m_camNoteLabel->setPosition({262.f, 70.f});
+        node->addChild(m_camNoteLabel);
 
         struct Btn {
             char const* label;
@@ -1065,6 +1403,76 @@ protected:
         return node;
     }
 
+    // --- Spawn tab content (v0.5.0) ---
+    //
+    // Two sliders: GROUP (1..999, integer target group) and DELAY
+    // (0..3 s). Apply places one Spawn trigger (1268) at the camera
+    // center; it is one-shot, so there is no reset trigger. Same
+    // marker Group ID + Paste undo as every other chain, so Remove
+    // and undo work the same way.
+    CCNode* buildSpawnContent() {
+        CCMenu* menu = nullptr;
+        auto node = newContentNode(menu);
+
+        struct Row {
+            char const* label;
+            Slider** slot;
+            SEL_MenuHandler selector;
+        };
+        Row rows[] = {
+            {"GROUP", &m_groupSlider, menu_selector(CubeCutPopup::onSpawnGroup)},
+            {"DELAY", &m_delaySlider, menu_selector(CubeCutPopup::onSpawnDelay)},
+        };
+        float rowY = 195.f;
+        for (auto const& row : rows) {
+            auto label = CCLabelBMFont::create(row.label, "bigFont.fnt");
+            label->setScale(0.5f);
+            label->setColor(kThemeCyan);
+            label->setAnchorPoint({0.f, 0.5f});
+            label->setPosition({152.f, rowY});
+            node->addChild(label);
+
+            auto slider = Slider::create(this, row.selector, 0.7f);
+            slider->setPosition({295.f, rowY});
+            node->addChild(slider);
+            *row.slot = slider;
+            rowY -= 27.f;
+        }
+
+        m_spawnValueLabel = CCLabelBMFont::create("", "chatFont.fnt");
+        m_spawnValueLabel->setScale(0.85f);
+        m_spawnValueLabel->setColor(kThemeLightCyan);
+        m_spawnValueLabel->setPosition({262.f, 130.f});
+        node->addChild(m_spawnValueLabel);
+
+        auto note = CCLabelBMFont::create(
+            "Spawns the objects in Group N after the delay.", "chatFont.fnt"
+        );
+        note->setScale(0.65f);
+        note->setPosition({262.f, 104.f});
+        node->addChild(note);
+
+        struct Btn {
+            char const* label;
+            char const* bg;
+            SEL_MenuHandler selector;
+        };
+        Btn btns[] = {
+            {"Apply",  "GJ_button_01.png", menu_selector(CubeCutPopup::onApplySpawn)},
+            {"Remove", "GJ_button_04.png", menu_selector(CubeCutPopup::onRemoveLast)},
+            {"Cancel", "GJ_button_04.png", menu_selector(CubeCutPopup::onCancel)},
+        };
+        for (int i = 0; i < 3; i++) {
+            auto btn = textButton(
+                btns[i].label, 70, btns[i].bg, 0.55f,
+                this, btns[i].selector
+            );
+            btn->setPosition({185.f + i * 77.f, 32.f});
+            menu->addChild(btn);
+        }
+        return node;
+    }
+
     // Rebuilds the file list from Downloads (first 5 files, sorted).
     void refreshFileList() {
         if (!m_fileListNode) return;
@@ -1115,8 +1523,10 @@ protected:
         if (m_glitchContent) m_glitchContent->setVisible(tab == kTabGlitch);
         if (m_cameraContent) m_cameraContent->setVisible(tab == kTabCamera);
         if (m_fileContent) m_fileContent->setVisible(tab == kTabFile);
+        if (m_spawnContent) m_spawnContent->setVisible(tab == kTabSpawn);
         char const* titles[] = {
-            "CubeCut - Glitch", "CubeCut - Camera", "CubeCut - File"
+            "CubeCut - Glitch", "CubeCut - Camera", "CubeCut - File",
+            "CubeCut - Spawn"
         };
         this->setTitle(titles[tab]);
         // setTitle may recreate the title label at the default
@@ -1135,14 +1545,17 @@ protected:
 
     void onTab(CCObject* sender) {
         int tab = sender->getTag();
-        if (tab >= 0 && tab <= 2) switchTab(tab);
+        if (tab >= 0 && tab <= 3) switchTab(tab);
     }
 
     // Animates the square preview. Glitch mode: slice offsets / RGB
     // ghost separation scale with Strength/RGB, shake with Shake
     // (same math as v0.3.0, rescaled to the 120x120 square). Camera
-    // mode: the white frame cycles through zoom-in -> hold -> return,
-    // so the user sees the zoom timing before applying.
+    // mode: the animation follows the active mode - Zoom cycles the
+    // white frame in -> hold -> back, Rotate rotates the whole
+    // preview node to the angle and back, Offset shifts the white
+    // frame by the (scaled down) X/Y offset and back - so the user
+    // sees the timing before applying.
     void update(float dt) override {
         Popup::update(dt);
         if (!m_previewNode || m_previewSlices.size() < 3) return;
@@ -1150,43 +1563,114 @@ protected:
         float t = m_previewTime;
 
         bool camMode = m_tab == kTabCamera;
+        bool zoomMode = camMode && m_camMode == kCamModeZoom;
+        bool offsetMode = camMode && m_camMode == kCamModeOffset;
+        // The white frame is the zoom frame in Zoom mode and the
+        // shifted camera frame in Offset mode; hidden in Rotate mode,
+        // where the whole preview node rotates instead.
         for (int i = 0; i < 4; i++) {
-            if (m_frameBars[i]) m_frameBars[i]->setVisible(camMode);
+            if (m_frameBars[i]) {
+                m_frameBars[i]->setVisible(zoomMode || offsetMode);
+            }
         }
-        if (m_zoomLabel) m_zoomLabel->setVisible(camMode);
+        if (m_zoomLabel) m_zoomLabel->setVisible(zoomMode);
 
         if (camMode) {
-            // Zoom cycle: in (duration) -> hold (0.5s) -> back (return).
-            float cycle = m_camSettings.duration + 0.5f
-                + m_camSettings.returnSpeed;
+            // The glitch shake may have moved the preview node; the
+            // camera modes always start from the base position.
+            m_previewNode->setPosition(m_previewBasePos);
+            if (zoomMode) {
+                m_previewNode->setRotation(0.f);
+                // Zoom cycle: in (duration) -> hold (0.5s) -> back (return).
+                float cycle = m_camSettings.duration + 0.5f
+                    + m_camSettings.returnSpeed;
+                if (cycle < 0.1f) cycle = 0.1f;
+                float phase = std::fmod(t, cycle);
+                float zoomFactor = m_camSettings.zoom;
+                if (phase < m_camSettings.duration) {
+                    float f = phase / std::max(m_camSettings.duration, 0.01f);
+                    zoomFactor = 1.f + (m_camSettings.zoom - 1.f) * f;
+                } else if (phase < m_camSettings.duration + 0.5f) {
+                    zoomFactor = m_camSettings.zoom;
+                } else {
+                    float f = (phase - m_camSettings.duration - 0.5f)
+                        / std::max(m_camSettings.returnSpeed, 0.01f);
+                    zoomFactor = m_camSettings.zoom
+                        + (1.f - m_camSettings.zoom) * std::clamp(f, 0.f, 1.f);
+}
+                float w = std::clamp(110.f / zoomFactor, 40.f, 140.f);
+                float h = std::clamp(110.f / zoomFactor, 40.f, 140.f);
+                // Bars are 140 long with anchor (0,0); scale them to the
+                // frame size and place them by bottom-left corner.
+                m_frameBars[0]->setScaleX(w / 140.f); // top
+                m_frameBars[0]->setPosition({60.f - w / 2.f, 60.f + h / 2.f - 2.f});
+                m_frameBars[1]->setScaleX(w / 140.f); // bottom
+                m_frameBars[1]->setPosition({60.f - w / 2.f, 60.f - h / 2.f});
+                m_frameBars[2]->setScaleY(h / 140.f); // left
+                m_frameBars[2]->setPosition({60.f - w / 2.f, 60.f - h / 2.f});
+                m_frameBars[3]->setScaleY(h / 140.f); // right
+                m_frameBars[3]->setPosition({60.f + w / 2.f - 2.f, 60.f - h / 2.f});
+                return;
+            }
+            if (m_camMode == kCamModeRotate) {
+                // Rotate cycle: to angle (duration) -> hold (0.5s) ->
+                // back to 0 (return). The whole preview node rotates,
+                // like the camera would.
+                float cycle = m_rotateSettings.duration + 0.5f
+                    + m_rotateSettings.returnSpeed;
+                if (cycle < 0.1f) cycle = 0.1f;
+                float phase = std::fmod(t, cycle);
+                float angle = m_rotateSettings.angle;
+                if (phase < m_rotateSettings.duration) {
+                    float f = phase / std::max(m_rotateSettings.duration, 0.01f);
+                    angle = m_rotateSettings.angle * f;
+                } else if (phase < m_rotateSettings.duration + 0.5f) {
+                    angle = m_rotateSettings.angle;
+                } else {
+                    float f = (phase - m_rotateSettings.duration - 0.5f)
+                        / std::max(m_rotateSettings.returnSpeed, 0.01f);
+                    angle = m_rotateSettings.angle
+                        * (1.f - std::clamp(f, 0.f, 1.f));
+                }
+                m_previewNode->setRotation(angle);
+                return;
+            }
+            // Offset mode: the fixed 110x110 frame cycles to the
+            // offset (duration) -> hold (0.5s) -> back (0.5s).
+            // Offsets are scaled down by 10 so +/-300 units fits the
+            // 120x120 preview (at most +/-30 px).
+            m_previewNode->setRotation(0.f);
+            float cycle = m_offsetSettings.duration + 1.0f;
             if (cycle < 0.1f) cycle = 0.1f;
             float phase = std::fmod(t, cycle);
-            float zoomFactor = m_camSettings.zoom;
-            if (phase < m_camSettings.duration) {
-                float f = phase / std::max(m_camSettings.duration, 0.01f);
-                zoomFactor = 1.f + (m_camSettings.zoom - 1.f) * f;
-            } else if (phase < m_camSettings.duration + 0.5f) {
-                zoomFactor = m_camSettings.zoom;
+            float fx = 0.f, fy = 0.f;
+            if (phase < m_offsetSettings.duration) {
+                float f = phase / std::max(m_offsetSettings.duration, 0.01f);
+                fx = m_offsetSettings.offsetX * 0.1f * f;
+                fy = m_offsetSettings.offsetY * 0.1f * f;
+            } else if (phase < m_offsetSettings.duration + 0.5f) {
+                fx = m_offsetSettings.offsetX * 0.1f;
+                fy = m_offsetSettings.offsetY * 0.1f;
             } else {
-                float f = (phase - m_camSettings.duration - 0.5f)
-                    / std::max(m_camSettings.returnSpeed, 0.01f);
-                zoomFactor = m_camSettings.zoom
-                    + (1.f - m_camSettings.zoom) * std::clamp(f, 0.f, 1.f);
+                float f = (phase - m_offsetSettings.duration - 0.5f) / 0.5f;
+                float k = 1.f - std::clamp(f, 0.f, 1.f);
+                fx = m_offsetSettings.offsetX * 0.1f * k;
+                fy = m_offsetSettings.offsetY * 0.1f * k;
             }
-            float w = std::clamp(110.f / zoomFactor, 40.f, 140.f);
-            float h = std::clamp(110.f / zoomFactor, 40.f, 140.f);
-            // Bars are 140 long with anchor (0,0); scale them to the
-            // frame size and place them by bottom-left corner.
+            float w = 110.f, h = 110.f;
             m_frameBars[0]->setScaleX(w / 140.f); // top
-            m_frameBars[0]->setPosition({60.f - w / 2.f, 60.f + h / 2.f - 2.f});
+            m_frameBars[0]->setPosition({60.f - w / 2.f + fx, 60.f + h / 2.f - 2.f + fy});
             m_frameBars[1]->setScaleX(w / 140.f); // bottom
-            m_frameBars[1]->setPosition({60.f - w / 2.f, 60.f - h / 2.f});
+            m_frameBars[1]->setPosition({60.f - w / 2.f + fx, 60.f - h / 2.f + fy});
             m_frameBars[2]->setScaleY(h / 140.f); // left
-            m_frameBars[2]->setPosition({60.f - w / 2.f, 60.f - h / 2.f});
+            m_frameBars[2]->setPosition({60.f - w / 2.f + fx, 60.f - h / 2.f + fy});
             m_frameBars[3]->setScaleY(h / 140.f); // right
-            m_frameBars[3]->setPosition({60.f + w / 2.f - 2.f, 60.f - h / 2.f});
+            m_frameBars[3]->setPosition({60.f + w / 2.f - 2.f + fx, 60.f - h / 2.f + fy});
             return;
         }
+
+        // Glitch mode: make sure the camera modes left no rotation.
+        m_previewNode->setRotation(0.f);
 
         float strengthNorm = std::clamp(m_settings.strength / 2.f, 0.f, 1.f);
         float rgbPx = m_settings.rgb * 0.5f;
@@ -1237,31 +1721,136 @@ protected:
         ).c_str());
     }
 
-    void refreshCamFromSettings() {
-        if (!m_zoomSlider) return;
-        m_zoomSlider->setValue(std::clamp((m_camSettings.zoom - 0.5f) / 1.5f, 0.f, 1.f));
-        m_camDurationSlider->setValue(std::clamp((m_camSettings.duration - 0.1f) / 1.4f, 0.f, 1.f));
-        m_returnSlider->setValue(std::clamp((m_camSettings.returnSpeed - 0.1f) / 1.4f, 0.f, 1.f));
-        for (size_t i = 0; i < m_camPresetSprites.size(); i++) {
-            m_camPresetSprites[i]->setColor(
-                static_cast<int>(i) == m_camPresetIndex
+    // Highlights one preset button row (green = selected).
+    void highlightPresetBtns(
+        std::vector<CCMenuItemSpriteExtra*> const& btns, int index
+    ) {
+        for (size_t i = 0; i < btns.size(); i++) {
+            auto spr = static_cast<ButtonSprite*>(btns[i]->getNormalImage());
+            if (spr) {
+                spr->setColor(
+                    static_cast<int>(i) == index
+                        ? ccColor3B{120, 255, 120}
+                        : ccColor3B{255, 255, 255}
+                );
+            }
+        }
+    }
+
+    // Applies the active camera mode to the tab UI: mode button
+    // highlight, which preset row is visible, slider labels and the
+    // note under the value row. Then refreshes slider positions and
+    // the value label from the mode's settings.
+    void refreshCamMode() {
+        for (size_t i = 0; i < m_camModeSprites.size(); i++) {
+            m_camModeSprites[i]->setColor(
+                static_cast<int>(i) == m_camMode
                     ? ccColor3B{120, 255, 120}
                     : ccColor3B{255, 255, 255}
             );
+        }
+        for (auto* btn : m_zoomPresetBtns) {
+            btn->setVisible(m_camMode == kCamModeZoom);
+        }
+        for (auto* btn : m_rotatePresetBtns) {
+            btn->setVisible(m_camMode == kCamModeRotate);
+        }
+        for (auto* btn : m_offsetPresetBtns) {
+            btn->setVisible(m_camMode == kCamModeOffset);
+        }
+        if (m_camMode == kCamModeRotate) {
+            if (m_camLabel1) m_camLabel1->setString("ANGLE");
+            if (m_camLabel2) m_camLabel2->setString("DUR");
+            if (m_camLabel3) m_camLabel3->setString("RETURN");
+            if (m_camNoteLabel) {
+                m_camNoteLabel->setString(
+                    "Rotation resets to 0 deg after the effect."
+                );
+            }
+        } else if (m_camMode == kCamModeOffset) {
+            if (m_camLabel1) m_camLabel1->setString("X");
+            if (m_camLabel2) m_camLabel2->setString("Y");
+            if (m_camLabel3) m_camLabel3->setString("DUR");
+            if (m_camNoteLabel) {
+                m_camNoteLabel->setString(
+                    "Offset resets to 0, 0 after the effect."
+                );
+            }
+        } else {
+            if (m_camLabel1) m_camLabel1->setString("ZOOM");
+            if (m_camLabel2) m_camLabel2->setString("DUR");
+            if (m_camLabel3) m_camLabel3->setString("RETURN");
+            if (m_camNoteLabel) {
+                m_camNoteLabel->setString(
+                    "Zoom resets to 1.0x after the effect."
+                );
+            }
+        }
+        refreshCamFromSettings();
+    }
+
+    void refreshCamFromSettings() {
+        if (!m_zoomSlider) return;
+        // The three sliders are shared slots; their meaning follows
+        // the active camera mode (see buildCameraContent).
+        if (m_camMode == kCamModeRotate) {
+            m_zoomSlider->setValue(std::clamp((m_rotateSettings.angle + 180.f) / 360.f, 0.f, 1.f));
+            m_camDurationSlider->setValue(std::clamp((m_rotateSettings.duration - 0.1f) / 1.4f, 0.f, 1.f));
+            m_returnSlider->setValue(std::clamp((m_rotateSettings.returnSpeed - 0.1f) / 1.4f, 0.f, 1.f));
+            highlightPresetBtns(m_rotatePresetBtns, m_rotatePresetIndex);
+        } else if (m_camMode == kCamModeOffset) {
+            m_zoomSlider->setValue(std::clamp((m_offsetSettings.offsetX + 300.f) / 600.f, 0.f, 1.f));
+            m_camDurationSlider->setValue(std::clamp((m_offsetSettings.offsetY + 300.f) / 600.f, 0.f, 1.f));
+            m_returnSlider->setValue(std::clamp((m_offsetSettings.duration - 0.1f) / 1.4f, 0.f, 1.f));
+            highlightPresetBtns(m_offsetPresetBtns, m_offsetPresetIndex);
+        } else {
+            m_zoomSlider->setValue(std::clamp((m_camSettings.zoom - 0.5f) / 1.5f, 0.f, 1.f));
+            m_camDurationSlider->setValue(std::clamp((m_camSettings.duration - 0.1f) / 1.4f, 0.f, 1.f));
+            m_returnSlider->setValue(std::clamp((m_camSettings.returnSpeed - 0.1f) / 1.4f, 0.f, 1.f));
+            highlightPresetBtns(m_zoomPresetBtns, m_camPresetIndex);
         }
         refreshCamValueLabel();
     }
 
     void refreshCamValueLabel() {
         if (!m_camValueLabel) return;
-        m_camValueLabel->setString(fmt::format(
-            "Zoom {:.2f}x   Duration {:.2f}s   Return {:.2f}s",
-            m_camSettings.zoom, m_camSettings.duration, m_camSettings.returnSpeed
-        ).c_str());
+        if (m_camMode == kCamModeRotate) {
+            m_camValueLabel->setString(fmt::format(
+                "Angle {:.0f} deg   Duration {:.2f}s   Return {:.2f}s",
+                m_rotateSettings.angle, m_rotateSettings.duration,
+                m_rotateSettings.returnSpeed
+            ).c_str());
+        } else if (m_camMode == kCamModeOffset) {
+            m_camValueLabel->setString(fmt::format(
+                "X {:.0f}   Y {:.0f}   Duration {:.2f}s",
+                m_offsetSettings.offsetX, m_offsetSettings.offsetY,
+                m_offsetSettings.duration
+            ).c_str());
+        } else {
+            m_camValueLabel->setString(fmt::format(
+                "Zoom {:.2f}x   Duration {:.2f}s   Return {:.2f}s",
+                m_camSettings.zoom, m_camSettings.duration, m_camSettings.returnSpeed
+            ).c_str());
+        }
         if (m_zoomLabel) {
             m_zoomLabel->setString(fmt::format("x{:.2f}", m_camSettings.zoom).c_str());
         }
     }
+
+    void refreshSpawnFromSettings() {
+        if (!m_groupSlider) return;
+        m_groupSlider->setValue(
+            std::clamp((m_spawnSettings.group - 1) / 998.f, 0.f, 1.f));
+        m_delaySlider->setValue(
+            std::clamp(m_spawnSettings.delay / 3.f, 0.f, 1.f));
+        if (m_spawnValueLabel) {
+            m_spawnValueLabel->setString(fmt::format(
+                "Group {}   Delay {:.2f}s",
+                m_spawnSettings.group, m_spawnSettings.delay
+            ).c_str());
+        }
+    }
+
     void loadGlitchSettings(GlitchSettings const& loaded) {
         m_settings = loaded;
         m_presetIndex = -1;
@@ -1293,12 +1882,83 @@ protected:
         refreshFromSettings();
     }
 
+    void onCamMode(CCObject* sender) {
+        int mode = sender->getTag();
+        if (mode < 0 || mode > 2) return;
+        m_camMode = mode;
+        refreshCamMode();
+    }
+
     void onCamPreset(CCObject* sender) {
         int index = sender->getTag();
-        if (index < 0 || index >= kCamPresetCount) return;
-        m_camPresetIndex = index;
-        m_camSettings = kCamPresets[index].settings;
+        if (m_camMode == kCamModeRotate) {
+            if (index < 0 || index >= kRotatePresetCount) return;
+            m_rotatePresetIndex = index;
+            m_rotateSettings = kRotatePresets[index].settings;
+        } else if (m_camMode == kCamModeOffset) {
+            if (index < 0 || index >= kOffsetPresetCount) return;
+            m_offsetPresetIndex = index;
+            m_offsetSettings = kOffsetPresets[index].settings;
+        } else {
+            if (index < 0 || index >= kCamPresetCount) return;
+            m_camPresetIndex = index;
+            m_camSettings = kCamPresets[index].settings;
+        }
         refreshCamFromSettings();
+    }
+
+    void onCamSlider1(CCObject* sender) {
+        float v = static_cast<SliderThumb*>(sender)->getValue();
+        if (m_camMode == kCamModeRotate) {
+            m_rotateSettings.angle = -180.f + v * 360.f;
+            m_rotatePresetIndex = -1;
+        } else if (m_camMode == kCamModeOffset) {
+            m_offsetSettings.offsetX = -300.f + v * 600.f;
+            m_offsetPresetIndex = -1;
+        } else {
+            m_camSettings.zoom = 0.5f + v * 1.5f;
+            m_camPresetIndex = -1;
+        }
+        refreshCamFromSettings();
+    }
+    void onCamSlider2(CCObject* sender) {
+        float v = static_cast<SliderThumb*>(sender)->getValue();
+        if (m_camMode == kCamModeRotate) {
+            m_rotateSettings.duration = 0.1f + v * 1.4f;
+            m_rotatePresetIndex = -1;
+        } else if (m_camMode == kCamModeOffset) {
+            m_offsetSettings.offsetY = -300.f + v * 600.f;
+            m_offsetPresetIndex = -1;
+        } else {
+            m_camSettings.duration = 0.1f + v * 1.4f;
+            m_camPresetIndex = -1;
+        }
+        refreshCamFromSettings();
+    }
+    void onCamSlider3(CCObject* sender) {
+        float v = static_cast<SliderThumb*>(sender)->getValue();
+        if (m_camMode == kCamModeRotate) {
+            m_rotateSettings.returnSpeed = 0.1f + v * 1.4f;
+            m_rotatePresetIndex = -1;
+        } else if (m_camMode == kCamModeOffset) {
+            m_offsetSettings.duration = 0.1f + v * 1.4f;
+            m_offsetPresetIndex = -1;
+        } else {
+            m_camSettings.returnSpeed = 0.1f + v * 1.4f;
+            m_camPresetIndex = -1;
+        }
+        refreshCamFromSettings();
+    }
+
+    void onSpawnGroup(CCObject* sender) {
+        float v = static_cast<SliderThumb*>(sender)->getValue();
+        m_spawnSettings.group =
+            1 + static_cast<int>(std::round(v * 998.f));
+        refreshSpawnFromSettings();
+    }
+    void onSpawnDelay(CCObject* sender) {
+        m_spawnSettings.delay = static_cast<SliderThumb*>(sender)->getValue() * 3.f;
+        refreshSpawnFromSettings();
     }
 
     void onStrength(CCObject* sender) {
@@ -1316,22 +1976,6 @@ protected:
     void onRGB(CCObject* sender) {
         m_settings.rgb = static_cast<SliderThumb*>(sender)->getValue() * 20.f;
         refreshValueLabel();
-    }
-
-    void onZoom(CCObject* sender) {
-        m_camSettings.zoom = 0.5f + static_cast<SliderThumb*>(sender)->getValue() * 1.5f;
-        m_camPresetIndex = -1;
-        refreshCamFromSettings();
-    }
-    void onCamDuration(CCObject* sender) {
-        m_camSettings.duration = 0.1f + static_cast<SliderThumb*>(sender)->getValue() * 1.4f;
-        m_camPresetIndex = -1;
-        refreshCamFromSettings();
-    }
-    void onReturn(CCObject* sender) {
-        m_camSettings.returnSpeed = 0.1f + static_cast<SliderThumb*>(sender)->getValue() * 1.4f;
-        m_camPresetIndex = -1;
-        refreshCamFromSettings();
     }
 
     void onApplyGlitch(CCObject*) {
@@ -1359,23 +2003,66 @@ protected:
     }
 
     void onApplyCamera(CCObject*) {
-        int groupID = applyCamera(m_editor, m_camSettings);
+        int groupID = 0;
+        std::string what;
+        if (m_camMode == kCamModeRotate) {
+            groupID = applyRotate(m_editor, m_rotateSettings);
+            what = fmt::format(
+                "Rotate {:.0f} deg, back to 0 deg after.",
+                m_rotateSettings.angle
+            );
+        } else if (m_camMode == kCamModeOffset) {
+            groupID = applyOffset(m_editor, m_offsetSettings);
+            what = fmt::format(
+                "Offset X {:.0f}, Y {:.0f}, back to 0, 0 after.",
+                m_offsetSettings.offsetX, m_offsetSettings.offsetY
+            );
+        } else {
+            groupID = applyCamera(m_editor, m_camSettings);
+            what = fmt::format(
+                "Zoom {:.2f}x, back to 1.0x after.", m_camSettings.zoom
+            );
+        }
         this->onClose(nullptr);
         if (groupID > 0) {
             FLAlertLayer::create(
                 "CubeCut",
                 fmt::format(
-                    "Zoom chain placed at the camera center.\n"
-                    "Zoom {:.2f}x, back to 1.0x after.\n"
+                    "Camera chain placed at the camera center.\n"
+                    "{}\n"
                     "Marker group: <cg>{}</c>",
-                    m_camSettings.zoom, groupID
+                    what, groupID
                 ).c_str(),
                 "OK"
             )->show();
         } else {
             FLAlertLayer::create(
                 "CubeCut",
-                "Could not place the zoom chain.\n"
+                "Could not place the camera chain.\n"
+                "No objects were changed.",
+                "OK"
+            )->show();
+        }
+    }
+
+    void onApplySpawn(CCObject*) {
+        int groupID = applySpawn(m_editor, m_spawnSettings);
+        this->onClose(nullptr);
+        if (groupID > 0) {
+            FLAlertLayer::create(
+                "CubeCut",
+                fmt::format(
+                    "Spawn trigger placed at the camera center.\n"
+                    "Spawns Group <cg>{}</c> after {:.2f}s.\n"
+                    "Marker group: <cg>{}</c>",
+                    m_spawnSettings.group, m_spawnSettings.delay, groupID
+                ).c_str(),
+                "OK"
+            )->show();
+        } else {
+            FLAlertLayer::create(
+                "CubeCut",
+                "Could not place the spawn trigger.\n"
                 "No objects were changed.",
                 "OK"
             )->show();
