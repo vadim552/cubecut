@@ -2,7 +2,7 @@
 
 One-click trigger effect presets for Geometry Dash creators — a Geode mod by Sharlai.
 
-**Status:** v0.4.0. The CubeCut editor button opens a compact tabbed panel (Glitch / Camera / File tabs on the right, square live preview on the left, always visible). The **Glitch** tab has the presets Soft / Drop / VHS / Cyberpunk / Chaos plus a saved Custom preset, strength / duration / shake / RGB sliders; Apply places a native Glitch + Chromatic Glitch + Shake chain at the camera center with shader-off triggers, a free marker Group ID, and editor-undo registration; "Remove" deletes the last chain. The **Camera** tab adds the first camera preset — Zoom (Smooth / Sharp / Pulse / ZoomOut) with zoom / duration / return sliders; Apply places a Zoom trigger chain that zooms in and resets to 1.0x, with the same Group ID / undo handling. The **File** tab lists every `.cubecut` / `.json` file in Downloads — tap one to load it — plus the fixed-path Import fallback and Copy. "Copy" copies the values of a selected Glitch / Chromatic Glitch / Shake trigger into a persistent Custom preset. The editor button is draggable (position is saved between sessions).
+**Status:** v0.4.1. The CubeCut editor button opens a compact tabbed panel (Glitch / Camera / File tabs on the right, square live preview on the left, always visible). The **Glitch** tab has the presets Soft / Drop / VHS / Cyberpunk / Chaos plus a saved Custom preset, strength / duration / shake / RGB sliders; Apply places a native Glitch + Chromatic Glitch + Shake chain at the camera center with shader-off triggers, a free marker Group ID, and editor-undo registration; "Remove" deletes the last chain. The **Camera** tab adds the first camera preset — Zoom (Smooth / Sharp / Pulse / ZoomOut) with zoom / duration / return sliders; Apply places a Zoom trigger chain that zooms in and resets to 1.0x, with the same Group ID / undo handling. The **File** tab lists every `.cubecut` / `.json` file in Downloads — tap one to load it — plus the fixed-path Import fallback and Copy. "Copy" copies the values of a selected Glitch / Chromatic Glitch / Shake trigger into a persistent Custom preset. The editor button is draggable (position is saved between sessions).
 
 **Target:** Geometry Dash 2.2091, Geode 6.1.0, Android64 (arm64-v8a). Tested device: Samsung Galaxy A16 (SM-A165F).
 
@@ -99,6 +99,7 @@ In any level (including someone else's), select a **Glitch**, **Chromatic Glitch
 3. v0.2.1 — panel layout fix + live mini preview
 4. v0.3.0 — draggable button, .cubecut effect import, copy trigger values into a Custom preset (this build)
 5. v0.4.0 — tabbed panel (Glitch / Camera / File), square live preview, Camera zoom preset, in-mod file browser (this build)
+6. v0.4.1 — tabbed panel layout fix (tabs staggered between rows, short slider labels, sliders moved right) + dark neon redesign (this build)
 6. Beat pulse, object movement presets
 7. Timeline with BPM sync and custom presets
 8. Geode Index publication
