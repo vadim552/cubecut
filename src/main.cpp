@@ -1,5 +1,25 @@
-// CubeCut v0.4.0 - Tabbed panel + Camera zoom preset + in-mod file browser.
+// CubeCut v0.4.1 - Layout fix + dark neon redesign of the v0.4.0
+// tabbed panel (no new features, no trigger changes).
 //
+// v0.4.1 changes (from Sharlai's v0.4.0 phone screenshot):
+//   * Tab buttons no longer sit on the preset/slider rows: they are
+//     smaller (52x24, scale 0.42) and staggered between the rows at
+//     y 228/188/148, so Glitch no longer reads as a 4th preset button
+//     and File no longer crowds the slider tracks.
+//   * Slider labels no longer run under the slider track: labels are
+//     shortened ("STR", "DUR", "SHAKE", "RGB" / "ZOOM", "DUR",
+//     "RETURN") and sliders moved right to x 295 at scale 0.7, so the
+//     track starts clear of the label text. Full words still show in
+//     the values row under the sliders.
+//   * Dark neon redesign (approved by Sharlai, 2026-12-15, from the
+//     mockup): the brown GD popup is covered by a dark navy backing
+//     (logo colors) with a thin cyan border and a magenta accent line
+//     under the title; slider labels are neon cyan, value rows light
+//     cyan, the preview sky is deepened and framed in cyan. The
+//     Popup-owned title and close button are lifted above the backing
+//     (m_title / m_closeBtn z-order). Selected preset/tab highlight
+//     stays green, as in the mockup. See buildTheme() for the
+//     implementation notes and the one z-order assumption.
 // v0.4.0 changes (glitch chain, drag button, copy, undo unchanged):
 //   * Compact tabbed panel (440x300, same size as v0.3.0): three tabs
 //     on the RIGHT side of the panel - Glitch / Camera / File - so the
@@ -90,6 +110,12 @@ constexpr char const* kImportPathJson =
 // Drag: tap vs drag threshold, and the button hit radius.
 constexpr float kDragTapThreshold = 10.f;
 constexpr float kButtonHitRadius = 44.f;
+
+// Dark neon theme (CubeCut logo colors: dark navy background, neon
+// cyan / magenta / yellow accents). Used by the v0.4.1 panel redesign.
+constexpr ccColor3B kThemeCyan = {0, 220, 255};
+constexpr ccColor3B kThemeLightCyan = {170, 230, 255};
+constexpr ccColor4B kThemePanelBg = {13, 20, 48, 255};
 
 // True while a CubeCut popup is open; the drag node ignores touches
 // then, because the popup is modal and owns the screen.
@@ -209,7 +235,7 @@ void saveButtonPosition(CCPoint pos) {
 //     "rgb": 10,            // 0..20
 //     "lineStrength": 0.4   // 0..1
 //   }
-// Only "glitch" is supported in v0.4.0.
+// Only "glitch" is supported in v0.4.1.
 bool parseEffectJson(
     matjson::Value const& json, GlitchSettings& out, std::string& name,
     std::string& error
@@ -217,7 +243,7 @@ bool parseEffectJson(
     auto effect = json["effect"].as<std::string>().unwrapOr("glitch");
     if (effect != "glitch") {
         error = "This file is not a glitch effect.\n"
-                "v0.4.0 only supports \"effect\": \"glitch\".";
+                "v0.4.1 only supports \"effect\": \"glitch\".";
         return false;
     }
     name = json["name"].as<std::string>().unwrapOr("");
@@ -393,7 +419,6 @@ CopyResult copyFromSelected(
     }
     return result;
 }
-
 // One object in level-string format: "1,<id>,2,<x>,3,<y>,57,<group>,..."
 std::string objectString(
     int objectID, float x, float y, int groupID,
@@ -582,12 +607,20 @@ CCMenuItemSpriteExtra* textButton(
 //
 // Layout (Popup 440x300, local coords, origin bottom-left):
 //   * Square preview: left, 120x120 at (18, 158), top clears title.
-//   * Tabs: vertical column on the right edge, x ~408, y 250/210/170.
-//   * Content area: x 150..380. Each tab is a CCNode with its own
+//   * Tabs: smaller column on the right edge, x ~410, y 228/188/148
+//     (v0.4.1: staggered between the preset/slider rows, so they no
+//     longer sit on the preset rows). Button 52x24, scale 0.42.
+//   * Content area: x 150..380. Sliders centered x 295, scale 0.7
+//     (v0.4.1: moved right so the track clears the short labels
+//     "STR"/"DUR"/"SHAKE"/"RGB" at x 152). Each tab is a CCNode with
 //     CCMenu; only the active tab's node is visible, so switching tabs
 //     is a visibility flip, no rebuilding (except the file list, which
 //     rescans Downloads every time the File tab opens).
 //   * Bottom buttons: y 32 on every tab.
+//   * Theme (v0.4.1): dark navy backing over the whole popup at z 1
+//     (see buildTheme()), cyan border + magenta line under the title;
+//     title and close button lifted to z 10; content nodes are z 5,
+//     menus z 10, so nothing else needs a z-order change.
 enum Tab { kTabGlitch = 0, kTabCamera = 1, kTabFile = 2 };
 
 class CubeCutPopup : public Popup {
@@ -647,6 +680,7 @@ protected:
         g_popupOpen = true;
         this->setTitle("CubeCut - Glitch");
 
+        buildTheme();
         buildPreview();
         buildTabs();
 
@@ -664,15 +698,77 @@ protected:
         return true;
     }
 
+    // --- Dark neon theme (v0.4.1 redesign) ---
+    //
+    // The brown GD popup background (Popup::m_bgSprite, a NineSlice)
+    // has no public recolor API in Geode 6.1.0, so the theme is a dark
+    // navy CCLayerColor covering the whole 440x300 popup, drawn above
+    // the brown background but below all mod content (z 1; content
+    // nodes are z 5, menus z 10). A thin cyan border frames the panel
+    // and a magenta line sits under the title. The Popup-owned title
+    // and close button live at z 0 (Popup::setTitle / init add them to
+    // m_mainLayer at the default z-order), so they are lifted to
+    // z 10 here - and again in switchTab(), in case setTitle ever
+    // recreates the title label. This uses only CCLayerColor and
+    // CCNode::setZOrder, both already used elsewhere in this file;
+    // the only assumption is that m_title / m_closeBtn are direct
+    // children of m_mainLayer (per the Geode 6.1.0 Popup docs), which
+    // the phone test will confirm visually: if the title or the X
+    // button ever hides behind the dark panel, the z-order lift is
+    // what needs revisiting - nothing else in the theme depends on it.
+    void buildTheme() {
+        auto bg = CCLayerColor::create(kThemePanelBg, 440.f, 300.f);
+        bg->setAnchorPoint({0.f, 0.f});
+        bg->setPosition({0.f, 0.f});
+        m_mainLayer->addChild(bg, 1);
+
+        // Cyan border frame (2px strips around the panel edges).
+        auto top = CCLayerColor::create(ccc4(0, 220, 255, 255), 440.f, 2.f);
+        top->setAnchorPoint({0.f, 0.f});
+        top->setPosition({0.f, 298.f});
+        m_mainLayer->addChild(top, 2);
+        auto bottom = CCLayerColor::create(ccc4(0, 220, 255, 255), 440.f, 2.f);
+        bottom->setAnchorPoint({0.f, 0.f});
+        bottom->setPosition({0.f, 0.f});
+        m_mainLayer->addChild(bottom, 2);
+        auto left = CCLayerColor::create(ccc4(0, 220, 255, 255), 2.f, 300.f);
+        left->setAnchorPoint({0.f, 0.f});
+        left->setPosition({0.f, 0.f});
+        m_mainLayer->addChild(left, 2);
+        auto right = CCLayerColor::create(ccc4(0, 220, 255, 255), 2.f, 300.f);
+        right->setAnchorPoint({0.f, 0.f});
+        right->setPosition({438.f, 0.f});
+        m_mainLayer->addChild(right, 2);
+
+        // Magenta accent line under the title, right of the preview
+        // (preview ends at x 138; preset rows start below y 258).
+        auto accent = CCLayerColor::create(ccc4(255, 0, 200, 255), 280.f, 2.f);
+        accent->setAnchorPoint({0.f, 0.f});
+        accent->setPosition({150.f, 272.f});
+        m_mainLayer->addChild(accent, 2);
+
+        // Keep the Popup-owned title and close button above the backing.
+        if (m_title) m_title->setZOrder(10);
+        if (m_closeBtn) m_closeBtn->setZOrder(10);
+    }
+
     // --- Square preview (120x120, left side) ---
     void buildPreview() {
         m_previewNode = CCNode::create();
         m_previewNode->setPosition(m_previewBasePos);
         m_mainLayer->addChild(m_previewNode, 5);
 
+        // Cyan frame around the preview (2px rim): added first, so the
+        // sky covers its center and only the rim shows.
+        auto frame = CCLayerColor::create(ccc4(0, 220, 255, 255), 124.f, 124.f);
+        frame->setAnchorPoint({0.f, 0.f});
+        frame->setPosition({-2.f, -2.f});
+        m_previewNode->addChild(frame, 0);
+
         // All preview layers use anchor (0,0), so setPosition is the
         // bottom-left corner (same convention as the v0.3.0 strip).
-        auto sky = CCLayerColor::create(ccc4(38, 58, 118, 255), 120.f, 120.f);
+        // Sky deepened to logo dark navy for the v0.4.1 theme.
+        auto sky = CCLayerColor::create(ccc4(18, 28, 72, 255), 120.f, 120.f);
         sky->setAnchorPoint({0.f, 0.f});
         sky->setPosition({0.f, 0.f});
         m_previewNode->addChild(sky, 0);
@@ -743,14 +839,14 @@ protected:
         char const* names[] = {"Glitch", "Camera", "File"};
         for (int i = 0; i < 3; i++) {
             auto spr = ButtonSprite::create(
-                names[i], 58, true, "bigFont.fnt",
-                "GJ_button_04.png", 26.f, 0.45f
+                names[i], 52, true, "bigFont.fnt",
+                "GJ_button_04.png", 24.f, 0.42f
             );
             auto btn = CCMenuItemSpriteExtra::create(
                 spr, this, menu_selector(CubeCutPopup::onTab)
             );
             btn->setTag(i);
-            btn->setPosition({408.f, 250.f - i * 40.f});
+            btn->setPosition({410.f, 228.f - i * 40.f});
             menu->addChild(btn);
             m_tabSprites.push_back(spr);
         }
@@ -796,21 +892,22 @@ protected:
             SEL_MenuHandler selector;
         };
         Row rows[] = {
-            {"Strength", &m_strengthSlider, menu_selector(CubeCutPopup::onStrength)},
-            {"Duration", &m_durationSlider, menu_selector(CubeCutPopup::onDuration)},
-            {"Shake",    &m_shakeSlider,    menu_selector(CubeCutPopup::onShake)},
+            {"STR",      &m_strengthSlider, menu_selector(CubeCutPopup::onStrength)},
+            {"DUR",      &m_durationSlider, menu_selector(CubeCutPopup::onDuration)},
+            {"SHAKE",    &m_shakeSlider,    menu_selector(CubeCutPopup::onShake)},
             {"RGB",      &m_rgbSlider,      menu_selector(CubeCutPopup::onRGB)},
         };
         float rowY = 180.f;
         for (auto const& row : rows) {
             auto label = CCLabelBMFont::create(row.label, "bigFont.fnt");
             label->setScale(0.5f);
+            label->setColor(kThemeCyan);
             label->setAnchorPoint({0.f, 0.5f});
             label->setPosition({152.f, rowY});
             node->addChild(label);
 
-            auto slider = Slider::create(this, row.selector, 0.8f);
-            slider->setPosition({285.f, rowY});
+            auto slider = Slider::create(this, row.selector, 0.7f);
+            slider->setPosition({295.f, rowY});
             node->addChild(slider);
             *row.slot = slider;
             rowY -= 25.f;
@@ -818,6 +915,7 @@ protected:
 
         m_valueLabel = CCLabelBMFont::create("", "chatFont.fnt");
         m_valueLabel->setScale(0.85f);
+        m_valueLabel->setColor(kThemeLightCyan);
         m_valueLabel->setPosition({262.f, 78.f});
         node->addChild(m_valueLabel);
 
@@ -867,20 +965,21 @@ protected:
             SEL_MenuHandler selector;
         };
         Row rows[] = {
-            {"Zoom",     &m_zoomSlider,       menu_selector(CubeCutPopup::onZoom)},
-            {"Duration", &m_camDurationSlider, menu_selector(CubeCutPopup::onCamDuration)},
-            {"Return",   &m_returnSlider,     menu_selector(CubeCutPopup::onReturn)},
+            {"ZOOM",     &m_zoomSlider,       menu_selector(CubeCutPopup::onZoom)},
+            {"DUR",      &m_camDurationSlider, menu_selector(CubeCutPopup::onCamDuration)},
+            {"RETURN",   &m_returnSlider,     menu_selector(CubeCutPopup::onReturn)},
         };
         float rowY = 195.f;
         for (auto const& row : rows) {
             auto label = CCLabelBMFont::create(row.label, "bigFont.fnt");
             label->setScale(0.5f);
+            label->setColor(kThemeCyan);
             label->setAnchorPoint({0.f, 0.5f});
             label->setPosition({152.f, rowY});
             node->addChild(label);
 
-            auto slider = Slider::create(this, row.selector, 0.8f);
-            slider->setPosition({285.f, rowY});
+            auto slider = Slider::create(this, row.selector, 0.7f);
+            slider->setPosition({295.f, rowY});
             node->addChild(slider);
             *row.slot = slider;
             rowY -= 27.f;
@@ -888,6 +987,7 @@ protected:
 
         m_camValueLabel = CCLabelBMFont::create("", "chatFont.fnt");
         m_camValueLabel->setScale(0.85f);
+        m_camValueLabel->setColor(kThemeLightCyan);
         m_camValueLabel->setPosition({262.f, 108.f});
         node->addChild(m_camValueLabel);
 
@@ -928,6 +1028,7 @@ protected:
             "Effect files in Downloads:", "bigFont.fnt"
         );
         title->setScale(0.5f);
+        title->setColor(kThemeCyan);
         title->setAnchorPoint({0.f, 0.5f});
         title->setPosition({152.f, 250.f});
         node->addChild(title);
@@ -938,6 +1039,7 @@ protected:
 
         m_fileStatusLabel = CCLabelBMFont::create("", "chatFont.fnt");
         m_fileStatusLabel->setScale(0.75f);
+        m_fileStatusLabel->setColor(kThemeLightCyan);
         m_fileStatusLabel->setPosition({262.f, 72.f});
         node->addChild(m_fileStatusLabel);
 
@@ -1017,6 +1119,10 @@ protected:
             "CubeCut - Glitch", "CubeCut - Camera", "CubeCut - File"
         };
         this->setTitle(titles[tab]);
+        // setTitle may recreate the title label at the default
+        // z-order; keep it above the dark theme backing (see
+        // buildTheme()).
+        if (m_title) m_title->setZOrder(10);
         for (size_t i = 0; i < m_tabSprites.size(); i++) {
             m_tabSprites[i]->setColor(
                 static_cast<int>(i) == tab
@@ -1156,7 +1262,6 @@ protected:
             m_zoomLabel->setString(fmt::format("x{:.2f}", m_camSettings.zoom).c_str());
         }
     }
-
     void loadGlitchSettings(GlitchSettings const& loaded) {
         m_settings = loaded;
         m_presetIndex = -1;
