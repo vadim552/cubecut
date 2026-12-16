@@ -2,7 +2,7 @@
 
 One-click trigger effect presets for Geometry Dash creators — a Geode mod by Sharlai.
 
-**Status:** v0.5.0. The CubeCut editor button opens a compact tabbed panel (Glitch / Camera / File / Spawn tabs on the right, square live preview on the left, always visible). The **Glitch** tab has the presets Soft / Drop / VHS / Cyberpunk / Chaos plus a saved Custom preset, strength / duration / shake / RGB sliders; Apply places a native Glitch + Chromatic Glitch + Shake chain at the camera center with shader-off triggers, a free marker Group ID, and editor-undo registration; "Remove" deletes the last chain. The **Camera** tab has three modes — Zoom, Rotate and Offset — each with its own presets, sliders and preview animation; Apply places a trigger chain that runs the effect and resets it afterwards, with the same Group ID / undo handling. The **Spawn** tab places a single Spawn trigger for a chosen group and delay. The **File** tab lists every `.cubecut` / `.json` file in Downloads — tap one to load it — plus the fixed-path Import fallback and Copy. "Copy" copies the values of a selected Glitch / Chromatic Glitch / Shake trigger into a persistent Custom preset. The editor button is draggable (position is saved between sessions).
+**Status:** v0.6.0. The CubeCut editor button opens a compact tabbed panel (Glitch / Camera / File / Spawn tabs on the right, square live preview on the left, always visible). The **Glitch** tab has the presets Soft / Drop / VHS / Cyberpunk / Chaos plus a saved Custom preset, strength / duration / shake / RGB sliders; Apply places a native Glitch + Chromatic Glitch + Shake chain at the camera center with shader-off triggers, a free marker Group ID, and editor-undo registration; "Remove" deletes the last chain. The **Camera** tab has three modes — Zoom, Rotate and Offset — each with its own presets, sliders and preview animation; Apply places a trigger chain that runs the effect and resets it afterwards, with the same Group ID / undo handling. The **Spawn** tab places a single Spawn trigger for a chosen group and delay. The **File** tab lists every `.cubecut` / `.json` file in Downloads — tap a glitch file to load it into the sliders, tap a **scene** file to place a whole timed trigger sequence at the camera center (after a confirmation popup) — plus the fixed-path Import fallback and Copy. "Copy" copies the values of a selected Glitch / Chromatic Glitch / Shake trigger into a persistent Custom preset. The editor button is draggable (position is saved between sessions).
 
 **Target:** Geometry Dash 2.2091, Geode 6.1.0, Android64 (arm64-v8a). Tested device: Samsung Galaxy A16 (SM-A165F).
 
@@ -70,12 +70,61 @@ The file is small JSON:
 }
 ```
 
-- `effect` must be `"glitch"` (the only effect type in v0.3.0).
+- `effect` must be `"glitch"` (the only single-effect type) or `"scene"` (see below).
 - All numbers are optional; missing values fall back to the Drop preset (strength 1.0, duration 0.45, shake 0.35, RGB 4, lineStrength 0.3).
 - Ranges are clamped: strength 0–2, duration 0.1–2.0 s, shake 0–1, RGB 0–20, lineStrength 0–1.
 - `name` is optional and is shown in the confirmation popup.
 
 An example file is included next to this project as `cubecut-import-example.cubecut` — rename it to `cubecut-effect.cubecut` and copy it into Downloads to try the import.
+
+## Scenes — a whole effect sequence from one file (v0.6.0)
+
+A scene file is a `.cubecut` / `.json` file with `"effect": "scene"` and a `"steps"` array. Tap it on the **File** tab (or use the fixed-path Import with a scene file named `cubecut-effect.cubecut`), confirm the popup, and CubeCut places the **entire trigger sequence** at the camera center — one step after another, timed in seconds from the scene start. All scene triggers share one fresh free marker Group ID, so **Remove** deletes the whole scene at once, and the placement is registered in editor undo like every other chain.
+
+```json
+{
+  "effect": "scene",
+  "name": "Chase Drop",
+  "steps": [
+    {"at": 0.0, "type": "zoom",   "zoom": 1.4, "duration": 0.5},
+    {"at": 0.0, "type": "rotate", "degrees": 15, "duration": 0.5},
+    {"at": 0.5, "type": "glitch", "strength": 1.2, "duration": 0.4, "shake": 0.3, "rgb": 8},
+    {"at": 0.5, "type": "move",   "group": 5, "x": 120, "y": 0, "duration": 0.8, "easing": 1},
+    {"at": 0.5, "type": "pulse",  "target": 5, "targetType": "group", "r": 255, "g": 60, "b": 60, "fadeIn": 0.1, "hold": 0.3, "fadeOut": 0.4},
+    {"at": 0.5, "type": "color",  "channel": "bg", "r": 255, "g": 180, "b": 80, "duration": 0.5},
+    {"at": 1.0, "type": "timewarp", "scale": 0.5, "duration": 0.5},
+    {"at": 1.0, "type": "spawn",  "group": 5, "delay": 0.0},
+    {"at": 1.3, "type": "move",   "group": 5, "x": -120, "y": 0, "duration": 0.8, "easing": 1},
+    {"at": 1.5, "type": "reset",  "camera": true}
+  ]
+}
+```
+
+An example scene is included next to this project as `cubecut-scene-chase.cubecut` (the "Chase Drop" above) — copy it into Downloads and tap it on the File tab to try it.
+
+### Step types
+
+| Step | What it places | Fields |
+|---|---|---|
+| `zoom` | Zoom trigger (1913) to `zoom`, then auto-reset to 1.0x after `duration` + 0.5 s | `zoom` 0.5–2.0, `duration` 0.1–3 s |
+| `rotate` | Camera Rotate trigger (2015) to `degrees` (absolute), then auto-reset to 0° | `degrees` -180–180, `duration` 0.1–3 s |
+| `offset` | Camera Offset trigger (1916) by `x`/`y`, then auto-reset to 0, 0 | `x`/`y` -1000–1000 units (10 = 1 block), `duration` 0.1–3 s |
+| `glitch` | The glitch on-chain (Glitch + Chromatic Glitch + Shake) plus the auto off-chain | `strength` 0–2, `duration` 0.1–3 s, `shake` 0–1, `rgb` 0–20, `lineStrength` 0–1 |
+| `move` | Move trigger (901) moving `group` by `x`/`y` over `duration` | `group` 1–999, `x`/`y` in units (10 = 1 block, so 120 = 12 blocks), `duration` 0.1–3 s, `easing` 0–17 (0 = None, 1 = EaseInOut, 2 = EaseIn, 3 = EaseOut, 4–6 = Elastic, 7–9 = Bounce, 10–12 = Exponential, 13–15 = Sine, 16–17 = Back) |
+| `color` | Color trigger (899) fading a color channel to RGB over `duration` | `channel` as a name (`"bg"`, `"ground"`, `"line"`, `"object"`, `"player1"`, `"player2"`, `"mg"`) or a channel ID (BG 1000, Ground 1001, Line 1002, Object 1004, Player1 1005, Player2 1006, MG 1013), `r`/`g`/`b` 0–255, optional `opacity` 0–255 |
+| `pulse` | Pulse trigger (1006): fades `target` to RGB and back on its own | `target` (group or channel ID), `targetType` `"group"` (default) or `"channel"`, `r`/`g`/`b` 0–255, `fadeIn` / `hold` / `fadeOut` 0–3 s |
+| `spawn` | Spawn trigger (1268) spawning `group` after `delay` | `group` 1–999, `delay` 0–3 s |
+| `timewarp` | TimeWarp trigger (1935) setting game speed to `scale`, then auto-reset to 1.0x after `duration` | `scale` 0.10–2.00 (0.5 = half speed, 1.0 = normal, 2.0 = double speed), `duration` 0.1–3 s |
+| `reset` | Zoom 1.0x + rotate 0° + offset 0, 0 + TimeWarp 1.0x, all at `at` | — |
+
+### Rules and honest limits
+
+- `at` is seconds from the scene start; a step's X position is `anchor.x + at × 311` units (normal 1x speed, about 311 units/second), snapped to the 30-unit grid. Steps sharing one `at` stack vertically, like the glitch chain. Steps may be listed out of order — they are sorted by `at` before placement.
+- **Auto-reset:** zoom / rotate / offset / glitch / TimeWarp steps reset themselves; Pulse returns to its original color on its own. **No auto-reset:** Move and Color steps stay until an explicit reverse step in the file (a reverse Move with negative `x`/`y`, a second Color with the original RGB). The `reset` step only resets the camera and TimeWarp, never Move/Color.
+- **The file creates no objects.** Move and Pulse `group` steps need objects already in the level in those groups (e.g. put a platform in group 5 first, then a `move` step for group 5 slides it). Color steps work on color channels (BG, ground, ...) without any objects.
+- **Scene timing assumes speed 1x.** A speed portal in the level shifts the timing, because triggers fire by X position, not by clock time.
+- At most 200 steps per scene. Unknown step types, a missing/empty `steps` list or an unknown channel name are friendly errors — nothing is placed, the level is untouched.
+- Trigger IDs/keys are verified against gd-info-explorer and gmdbuilder tables and the official Geometry Dash Editor Guide 2.2: Move 901, Color 899, Pulse 1006, TimeWarp 1935 (note: 1932 is Player Control, not TimeWarp), Zoom 1913, Rotate 2015, Offset 1916, Spawn 1268, Glitch 2909, Chromatic Glitch 2911, Shake 1520. **Still play-test a scene first on a copy of a level** — especially Move / Color / Pulse / TimeWarp, which are new in v0.6.0: if a step places a wrong object (or nothing), the ID is wrong and the fix is a one-line change to the `k*TriggerID` constant in `src/main.cpp`.
 
 ## Camera presets (Zoom / Rotate / Offset)
 
@@ -124,9 +173,10 @@ In any level (including someone else's), select a **Glitch**, **Chromatic Glitch
 5. v0.4.0 — tabbed panel (Glitch / Camera / File), square live preview, Camera zoom preset, in-mod file browser (this build)
 6. v0.4.1 — tabbed panel layout fix (tabs staggered between rows, short slider labels, sliders moved right) + dark neon redesign (this build)
 7. v0.5.0 — Camera tab modes Rotate + Offset, Spawn tab (this build)
-8. Beat pulse, object movement presets
-9. Timeline with BPM sync and custom presets
-10. Geode Index publication
+8. v0.6.0 — Scenes: whole timed trigger sequences from one `.cubecut` file (zoom / rotate / offset / glitch / move / color / pulse / spawn / timewarp / reset), placed at once from the File tab (this build)
+9. Beat pulse, object movement presets
+10. Timeline with BPM sync and custom presets
+11. Geode Index publication
 
 ## Resources
 
