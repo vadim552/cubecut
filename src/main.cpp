@@ -1,3 +1,24 @@
+// CubeCut v0.6.0 - "Scenes": one .cubecut file can now hold a whole
+// sequence of effect steps (zoom, camera rotate/offset, glitch,
+// move, color, pulse, spawn, timewarp, reset) and the File tab
+// places the entire trigger chain at the camera center in one tap
+// (after a confirm popup). Scene steps are timed in seconds from
+// the scene start; each step's X is anchor.x + at * 311 units/s
+// (speed 1x), steps sharing one `at` stack vertically like the
+// glitch chain. All scene triggers share one fresh free Group ID
+// marker, so Remove deletes the whole scene. Zoom/Rotate/Offset
+// steps auto-reset like the Camera tab; glitch steps reuse the
+// glitch on/off chain; TimeWarp steps auto-reset to 1.0x. Move and
+// Color steps do NOT auto-reset (explicit reverse steps needed);
+// Pulse auto-returns on its own. Trigger data for Move (901),
+// Color (899), Pulse (1006) and TimeWarp (1935, NOT 1932) is
+// verified from gd-info-explorer + gmdbuilder + the official
+// Editor Guide 2.2; see the trigger-data comment below and the
+// README. The file creates no objects: Move/Pulse group steps
+// need objects already in the level in those groups; Color steps
+// work on color channels without objects. Scene timing assumes
+// speed 1x. Everything from v0.5.0 is unchanged.
+//
 // CubeCut v0.5.0 - Camera tab grows Rotate + Offset modes, plus a
 // new Spawn tab (v0.4.1 panel, glitch chain, file browser, drag
 // button and copy are unchanged).
@@ -95,6 +116,47 @@
 //     target group = 51 (int), delay = 63 (float, seconds).
 //   One-shot: no reset trigger.
 //
+// Move trigger data (verified, gd-info-explorer + gmdbuilder +
+// official Editor Guide 2.2, p. 63):
+//   Object ID 901 - Move trigger. Property keys:
+//     time = 10 (float, seconds), target group = 51 (int),
+//     move X = 28 (int, units; 10 units = 1 block),
+//     move Y = 29 (int), easing = 30, easing rate = 85.
+//   Visible objects move as-is, no Spawn needed. Objects stay
+//   moved: the way back is an explicit reverse Move step (or a
+//   Stop trigger, 1616). No auto-reset.
+//
+// Color trigger data (verified, gd-info-explorer + gmdbuilder +
+// official Editor Guide 2.2, p. 62):
+//   Object ID 899 - Color trigger. Property keys:
+//     fade time = 10 (float, seconds), target color channel = 23
+//     (int, NOT a group), R = 7, G = 8, B = 9 (0-255 int),
+//     opacity = 35 (float, 0-1; only written when < 1, so the
+//     default stays fully opaque).
+//   Targets a color channel: BG 1000, Ground 1001, Line 1002,
+//   Object 1004, Player1 1005, Player2 1006, MG 1013. Permanent
+//   until another Color trigger restores the channel: no
+//   auto-reset. To recolor a group of objects use Pulse, not Color.
+//
+// Pulse trigger data (verified, gd-info-explorer + gmdbuilder +
+// official Editor Guide 2.2, p. 67):
+//   Object ID 1006 - Pulse trigger. Property keys:
+//     target = 51 (int: group or channel), target type = 52
+//     (int: 0 = color channel, 1 = group), fade in = 45,
+//     hold = 46, fade out = 47 (float, seconds), R = 7, G = 8,
+//     B = 9 (0-255 int).
+//   Auto-returns to the original color after fade out: no reset
+//   needed.
+//
+// TimeWarp trigger data (verified, gd-info-explorer + gmdbuilder):
+//   Object ID 1935 - TimeWarp trigger. Property keys:
+//     time_mod = 120 (float). 1.0 = normal speed, < 1 slows the
+//     game down (0.5 = half speed), > 1 speeds it up. There is NO
+//     duration key and NO easing: the warp lasts until another
+//     TimeWarp trigger sets it back, so scene steps auto-place a
+//     reset TimeWarp (120 = 1.0) at at + duration.
+//   WARNING: 1932 is Player Control, NOT TimeWarp. Do not use it.
+//
 // NOT added in v0.5.0 (deliberately): Camera Guide is editor-only
 // (no gameplay effect), Camera Edge key 164 encoding is unknown,
 // Camera Mode ranges are unknown, Reverse is out of scope.
@@ -114,6 +176,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -148,6 +211,42 @@ constexpr int kOffsetKeyY = 29;
 constexpr int kSpawnTriggerID = 1268;
 constexpr int kSpawnKeyTarget = 51;
 constexpr int kSpawnKeyDelay = 63;
+
+// Move trigger (901): time = 10, target group = 51,
+// move X = 28 (int, 10 units = 1 block), move Y = 29 (int),
+// easing = 30, easing rate = 85.
+constexpr int kMoveTriggerID = 901;
+constexpr int kMoveKeyTime = 10;
+constexpr int kMoveKeyTarget = 51;
+constexpr int kMoveKeyX = 28;
+constexpr int kMoveKeyY = 29;
+constexpr int kMoveKeyEasing = 30;
+constexpr int kMoveKeyRate = 85;
+
+// Color trigger (899): fade time = 10, target color channel = 23,
+// R = 7, G = 8, B = 9 (0-255), opacity = 35 (0-1).
+constexpr int kColorTriggerID = 899;
+constexpr int kColorKeyTime = 10;
+constexpr int kColorKeyChannel = 23;
+
+// Pulse trigger (1006): target = 51, target type = 52
+// (0 = color channel, 1 = group), fade in = 45, hold = 46,
+// fade out = 47, R = 7, G = 8, B = 9.
+constexpr int kPulseTriggerID = 1006;
+constexpr int kPulseKeyTarget = 51;
+constexpr int kPulseKeyTargetType = 52;
+constexpr int kPulseKeyFadeIn = 45;
+constexpr int kPulseKeyHold = 46;
+constexpr int kPulseKeyFadeOut = 47;
+
+// TimeWarp trigger (1935, NOT 1932): time_mod = 120 (float).
+// 1.0 = normal, < 1 slows down, > 1 speeds up. No duration key.
+constexpr int kTimeWarpTriggerID = 1935;
+constexpr int kTimeWarpKeyScale = 120;
+
+// Scene files: hard cap on steps per file, so a broken or huge
+// file cannot paste hundreds of triggers at once.
+constexpr int kSceneMaxSteps = 200;
 
 // GD grid: one block is 30 units. Normal (1x) cube speed is about
 // 311 units/second, so off/reset triggers are placed duration * 311
@@ -342,7 +441,8 @@ void saveButtonPosition(CCPoint pos) {
 //     "rgb": 10,            // 0..20
 //     "lineStrength": 0.4   // 0..1
 //   }
-// Only "glitch" is supported in v0.5.0.
+// Only "glitch" is supported here in v0.6.0. Scene files
+// ("effect": "scene") are handled by parseSceneJson below.
 bool parseEffectJson(
     matjson::Value const& json, GlitchSettings& out, std::string& name,
     std::string& error
@@ -350,7 +450,8 @@ bool parseEffectJson(
     auto effect = json["effect"].as<std::string>().unwrapOr("glitch");
     if (effect != "glitch") {
         error = "This file is not a glitch effect.\n"
-                "v0.5.0 only supports \"effect\": \"glitch\".";
+                "v0.6.0 only supports \"effect\": \"glitch\"\n"
+                "or \"effect\": \"scene\".";
         return false;
     }
     name = json["name"].as<std::string>().unwrapOr("");
@@ -408,6 +509,223 @@ bool parseEffectFile(
             "/storage/emulated/0/Download/\n"
             "cubecut-effect.cubecut";
     return false;
+}
+
+// --- Scene files (.cubecut JSON, v0.6.0) ---
+//
+// Format:
+//   {
+//     "effect": "scene",
+//     "name": "Chase Drop",
+//     "steps": [
+//       {"at": 0.0, "type": "zoom",   "zoom": 1.4, "duration": 0.5},
+//       {"at": 0.0, "type": "rotate", "degrees": 15, "duration": 0.5},
+//       {"at": 0.5, "type": "glitch", "strength": 1.2, "duration": 0.4,
+//        "shake": 0.3, "rgb": 8},
+//       {"at": 0.5, "type": "move",   "group": 5, "x": 120, "y": 0,
+//        "duration": 0.8, "easing": 1},
+//       {"at": 0.5, "type": "pulse",  "target": 5, "targetType": "group",
+//        "r": 255, "g": 60, "b": 60,
+//        "fadeIn": 0.1, "hold": 0.3, "fadeOut": 0.4},
+//       {"at": 0.5, "type": "color",  "channel": "bg",
+//        "r": 255, "g": 180, "b": 80, "duration": 0.5},
+//       {"at": 1.0, "type": "timewarp", "scale": 0.5, "duration": 0.5},
+//       {"at": 1.0, "type": "spawn",  "group": 5, "delay": 0.0},
+//       {"at": 1.3, "type": "move",   "group": 5, "x": -120, "y": 0,
+//        "duration": 0.8, "easing": 1},
+//       {"at": 1.5, "type": "reset",  "camera": true}
+//     ]
+//   }
+// "at" is seconds from the scene start. Step types: zoom, rotate,
+// offset, glitch, move, color, pulse, spawn, timewarp, reset.
+// Unknown types, missing/empty "steps" or a bad channel name are
+// friendly errors and nothing is placed. All steps are validated
+// here, before applyScene places anything, so a bad file can never
+// leave a half-placed scene in the level.
+struct SceneStep {
+    float at = 0.f;
+    std::string type;
+    float duration = 0.5f; // zoom/rotate/offset/move/color/timewarp
+    float zoom = 1.25f;
+    float degrees = 0.f;
+    float x = 0.f;
+    float y = 0.f;
+    int group = 1;       // move / spawn target group
+    int target = 1;      // pulse target (group or channel)
+    int targetType = 1;  // pulse: 0 = color channel, 1 = group
+    int channel = 1000;  // color: color channel ID
+    int r = 255, g = 255, b = 255;
+    float fadeIn = 0.1f, hold = 0.3f, fadeOut = 0.4f; // pulse
+    float opacity = 255.f; // color: 0..255, only written if < 255
+    float scale = 1.f;     // timewarp: 0.10..2.00
+    float strength = 1.f, shake = 0.35f, rgb = 4.f; // glitch
+    float lineStrength = 0.3f; // glitch
+    int easing = 0;      // move: 0 = None (see README for the list)
+    float delay = 0.f;   // spawn
+};
+
+struct Scene {
+    std::string name;
+    std::vector<SceneStep> steps;
+};
+
+float jsonDouble(matjson::Value const& v, char const* key, double def) {
+    return static_cast<float>(v[key].as<double>().unwrapOr(def));
+}
+
+int jsonInt(matjson::Value const& v, char const* key, int def) {
+    return static_cast<int>(
+        v[key].as<double>().unwrapOr(static_cast<double>(def))
+    );
+}
+
+std::string jsonString(matjson::Value const& v, char const* key) {
+    return v[key].as<std::string>().unwrapOr("");
+}
+
+// Color "channel" may be an int (1000 = BG, ...) or a name
+// ("bg" / "ground" / "line" / "object" / "player1" / "player2" /
+// "mg"). A missing channel defaults to BG (1000).
+bool channelFromJson(matjson::Value const& v, int& out, std::string& error) {
+    std::string str = jsonString(v, "channel");
+    if (!str.empty()) {
+        std::string lower = str;
+        for (auto& c : lower) c = static_cast<char>(std::tolower(c));
+        if (lower == "bg") out = 1000;
+        else if (lower == "ground") out = 1001;
+        else if (lower == "line") out = 1002;
+        else if (lower == "object") out = 1004;
+        else if (lower == "player1") out = 1005;
+        else if (lower == "player2") out = 1006;
+        else if (lower == "mg") out = 1013;
+        else {
+            error = "Unknown color channel \"" + str + "\" in this scene file.";
+            return false;
+        }
+        return true;
+    }
+    out = std::clamp(jsonInt(v, "channel", 1000), 0, 9999);
+    return true;
+}
+
+// Pulse "targetType" may be "group" / "channel" or 1 / 0.
+int targetTypeFromJson(matjson::Value const& v) {
+    std::string str = jsonString(v, "targetType");
+    if (str == "group") return 1;
+    if (str == "channel") return 0;
+    return jsonInt(v, "targetType", 1) != 0 ? 1 : 0;
+}
+
+bool parseSceneJson(
+    matjson::Value const& json, Scene& out, std::string& error
+) {
+    out.name = jsonString(json, "name");
+    auto stepsRes = json["steps"].asArray();
+    if (!stepsRes) {
+        error = "This scene file has no \"steps\" list.";
+        return false;
+    }
+    auto stepsJson = std::move(stepsRes).unwrap();
+    if (stepsJson.empty()) {
+        error = "This scene file has no steps.";
+        return false;
+    }
+    if (static_cast<int>(stepsJson.size()) > kSceneMaxSteps) {
+        error = fmt::format(
+            "Too many steps ({}). Scenes hold at most {} steps.",
+            static_cast<int>(stepsJson.size()), kSceneMaxSteps
+        );
+        return false;
+    }
+    for (auto const& sj : stepsJson) {
+        SceneStep step;
+        step.type = jsonString(sj, "type");
+        if (step.type.empty()) {
+            error = "A step in this scene has no \"type\".";
+            return false;
+        }
+        step.at = std::max(0.f, jsonDouble(sj, "at", 0.0));
+        step.duration = std::clamp(jsonDouble(sj, "duration", 0.5), 0.1f, 3.f);
+        if (step.type == "zoom") {
+            step.zoom = std::clamp(jsonDouble(sj, "zoom", 1.25), 0.5f, 2.f);
+        } else if (step.type == "rotate") {
+            step.degrees =
+                std::clamp(jsonDouble(sj, "degrees", 0.0), -180.f, 180.f);
+        } else if (step.type == "offset") {
+            step.x = std::clamp(jsonDouble(sj, "x", 0.0), -1000.f, 1000.f);
+            step.y = std::clamp(jsonDouble(sj, "y", 0.0), -1000.f, 1000.f);
+        } else if (step.type == "glitch") {
+            step.strength =
+                std::clamp(jsonDouble(sj, "strength", 1.0), 0.f, 2.f);
+            step.shake = std::clamp(jsonDouble(sj, "shake", 0.35), 0.f, 1.f);
+            step.rgb = std::clamp(jsonDouble(sj, "rgb", 4.0), 0.f, 20.f);
+            step.lineStrength =
+                std::clamp(jsonDouble(sj, "lineStrength", 0.3), 0.f, 1.f);
+        } else if (step.type == "move") {
+            step.group = std::clamp(jsonInt(sj, "group", 1), 1, 999);
+            step.x = std::clamp(jsonDouble(sj, "x", 0.0), -10000.f, 10000.f);
+            step.y = std::clamp(jsonDouble(sj, "y", 0.0), -10000.f, 10000.f);
+            step.easing = std::clamp(jsonInt(sj, "easing", 0), 0, 17);
+        } else if (step.type == "color") {
+            if (!channelFromJson(sj, step.channel, error)) return false;
+            step.r = std::clamp(jsonInt(sj, "r", 255), 0, 255);
+            step.g = std::clamp(jsonInt(sj, "g", 255), 0, 255);
+            step.b = std::clamp(jsonInt(sj, "b", 255), 0, 255);
+            step.opacity =
+                std::clamp(jsonDouble(sj, "opacity", 255.0), 0.f, 255.f);
+        } else if (step.type == "pulse") {
+            step.target = std::clamp(jsonInt(sj, "target", 1), 1, 9999);
+            step.targetType = targetTypeFromJson(sj);
+            step.r = std::clamp(jsonInt(sj, "r", 255), 0, 255);
+            step.g = std::clamp(jsonInt(sj, "g", 255), 0, 255);
+            step.b = std::clamp(jsonInt(sj, "b", 255), 0, 255);
+            step.fadeIn = std::clamp(jsonDouble(sj, "fadeIn", 0.1), 0.f, 3.f);
+            step.hold = std::clamp(jsonDouble(sj, "hold", 0.3), 0.f, 3.f);
+            step.fadeOut =
+                std::clamp(jsonDouble(sj, "fadeOut", 0.4), 0.f, 3.f);
+        } else if (step.type == "spawn") {
+            step.group = std::clamp(jsonInt(sj, "group", 1), 1, 999);
+            step.delay = std::clamp(jsonDouble(sj, "delay", 0.0), 0.f, 3.f);
+        } else if (step.type == "timewarp") {
+            step.scale =
+                std::clamp(jsonDouble(sj, "scale", 1.0), 0.10f, 2.f);
+        } else if (step.type == "reset") {
+            // No fields: places camera + timewarp resets at `at`.
+        } else {
+            error = "Unknown step type \"" + step.type +
+                    "\" in this scene file.";
+            return false;
+        }
+        out.steps.push_back(step);
+    }
+    // Steps may be listed out of order; placement follows time.
+    std::stable_sort(
+        out.steps.begin(), out.steps.end(),
+        [](SceneStep const& a, SceneStep const& b) { return a.at < b.at; }
+    );
+    return true;
+}
+
+bool parseSceneFileFromPath(
+    std::string const& path, Scene& out, std::string& error
+) {
+    auto res = geode::utils::file::readJson(path);
+    if (!res) {
+        error = "Could not read this file.";
+        return false;
+    }
+    auto json = std::move(res).unwrap();
+    return parseSceneJson(json, out, error);
+}
+
+// Returns the "effect" field of a JSON file, or "" if the file
+// cannot be read or is not JSON. Used to tell scene files apart
+// from glitch files before parsing them.
+std::string effectTypeOfFile(std::string const& path) {
+    auto res = geode::utils::file::readJson(path);
+    if (!res) return "";
+    auto json = std::move(res).unwrap();
+    return json["effect"].as<std::string>().unwrapOr("glitch");
 }
 
 // Scans Downloads for *.cubecut / *.json files (the in-mod file
@@ -480,7 +798,7 @@ CopyResult copyFromSelected(
     } else if (ui->m_selectedObject) {
         selected.push_back(ui->m_selectedObject);
     }
-
+    
     std::vector<std::string> found;
     for (auto obj : selected) {
         int id = obj->m_objectID;
@@ -798,6 +1116,198 @@ int applySpawn(LevelEditorLayer* editor, SpawnSettings const& s) {
     log::info(
         "CubeCut: placed spawn trigger (group {}, target group {}, delay {})",
         groupID, s.group, s.delay
+    );
+    return groupID;
+}
+
+// Places a whole scene (v0.6.0). Returns the marker group ID, or 0.
+// Every step becomes one or more native triggers at
+// X = anchor.x + at * 311 (speed 1x), snapped to the grid; steps
+// sharing one `at` stack vertically (one 30-unit lane per trigger
+// at that X), like the glitch chain. Auto-resets: zoom back to
+// 1.0x, rotate back to 0 deg, offset back to 0, 0 (all 0.5 s after
+// duration + 0.5 s hold, like the Camera tab), glitch off-chain
+// (strength 0 + disable), TimeWarp back to 1.0x at at + duration.
+// Move and Color steps do NOT auto-reset: the way back is an
+// explicit reverse step in the file. Pulse auto-returns on its own.
+// All scene triggers share one fresh free marker Group ID, so
+// Remove deletes the whole scene at once.
+int applyScene(LevelEditorLayer* editor, Scene const& scene) {
+    if (!editor || scene.steps.empty()) return 0;
+
+    int groupID = editor->getNextFreeGroupID({});
+    if (groupID <= 0) return 0;
+
+    auto anchor = anchorPosition(editor);
+    float baseY = anchor.y;
+
+    // Lanes: how many triggers already sit at a given snapped X.
+    std::map<float, int> lanes;
+    std::string objects;
+
+    auto placeAt = [&](int objectID, float at,
+                       std::vector<std::pair<int, float>> const& props) {
+        float x = snapToGrid(anchor.x + at * kNormalSpeedUnitsPerSecond);
+        int lane = lanes[x]++;
+        objects += objectString(
+            objectID, x, baseY + lane * kBlockSize, groupID, props
+        );
+    };
+
+    constexpr float kSceneHoldSeconds = 0.5f;
+    constexpr float kSceneResetSeconds = 0.5f;
+    for (auto const& step : scene.steps) {
+        if (step.type == "zoom") {
+            placeAt(kZoomTriggerID, step.at, {
+                {kZoomKeyTime, step.duration},
+                {kZoomKeyValue, step.zoom},
+            });
+            placeAt(kZoomTriggerID,
+                    step.at + step.duration + kSceneHoldSeconds, {
+                {kZoomKeyTime, kSceneResetSeconds},
+                {kZoomKeyValue, 1.f},
+            });
+        } else if (step.type == "rotate") {
+            placeAt(kRotateTriggerID, step.at, {
+                {kRotateKeyTime, step.duration},
+                {kRotateKeyDegrees, step.degrees},
+                {kRotateKeyAdd, 0.f},
+                {kRotateKeySnap360, 0.f},
+            });
+            placeAt(kRotateTriggerID,
+                    step.at + step.duration + kSceneHoldSeconds, {
+                {kRotateKeyTime, kSceneResetSeconds},
+                {kRotateKeyDegrees, 0.f},
+                {kRotateKeyAdd, 0.f},
+                {kRotateKeySnap360, 0.f},
+            });
+        } else if (step.type == "offset") {
+            placeAt(kOffsetTriggerID, step.at, {
+                {kOffsetKeyTime, step.duration},
+                {kOffsetKeyX, std::round(step.x)},
+                {kOffsetKeyY, std::round(step.y)},
+            });
+            placeAt(kOffsetTriggerID,
+                    step.at + step.duration + kSceneHoldSeconds, {
+                {kOffsetKeyTime, kSceneResetSeconds},
+                {kOffsetKeyX, 0.f},
+                {kOffsetKeyY, 0.f},
+            });
+        } else if (step.type == "glitch") {
+            float chromaStrength = step.strength * 0.8f;
+            float speed = 1.f + step.strength * 0.5f;
+            float offAt = step.at + step.duration;
+            placeAt(kGlitchTriggerID, step.at, {
+                {10, 0.04f},
+                {175, speed},
+                {176, step.strength},
+            });
+            placeAt(kChromaticGlitchTriggerID, step.at, {
+                {10, 0.04f},
+                {175, speed},
+                {176, chromaStrength},
+                {180, step.rgb},
+                {191, step.lineStrength},
+            });
+            placeAt(kShakeTriggerID, step.at, {
+                {10, step.duration},
+                {75, step.shake},
+            });
+            placeAt(kGlitchTriggerID, offAt, {
+                {10, 0.05f},
+                {176, 0.f},
+            });
+            placeAt(kChromaticGlitchTriggerID, offAt, {
+                {10, 0.05f},
+                {176, 0.f},
+                {180, 0.f},
+                {192, 1.f},
+            });
+        } else if (step.type == "move") {
+            placeAt(kMoveTriggerID, step.at, {
+                {kMoveKeyTime, step.duration},
+                {kMoveKeyTarget, static_cast<float>(step.group)},
+                {kMoveKeyX, std::round(step.x)},
+                {kMoveKeyY, std::round(step.y)},
+                {kMoveKeyEasing, static_cast<float>(step.easing)},
+                {kMoveKeyRate, 1.f},
+            });
+        } else if (step.type == "color") {
+            // Opacity (key 35, 0-1) is only written when the file
+            // asks for less than full opacity; otherwise the
+            // trigger default (fully opaque) applies.
+            std::vector<std::pair<int, float>> props = {
+                {kColorKeyTime, step.duration},
+                {kColorKeyChannel, static_cast<float>(step.channel)},
+                {7, static_cast<float>(step.r)},
+                {8, static_cast<float>(step.g)},
+                {9, static_cast<float>(step.b)},
+            };
+            if (step.opacity < 255.f) {
+                props.push_back({35, step.opacity / 255.f});
+            }
+            placeAt(kColorTriggerID, step.at, props);
+        } else if (step.type == "pulse") {
+            placeAt(kPulseTriggerID, step.at, {
+                {kPulseKeyTarget, static_cast<float>(step.target)},
+                {kPulseKeyTargetType, static_cast<float>(step.targetType)},
+                {kPulseKeyFadeIn, step.fadeIn},
+                {kPulseKeyHold, step.hold},
+                {kPulseKeyFadeOut, step.fadeOut},
+                {7, static_cast<float>(step.r)},
+                {8, static_cast<float>(step.g)},
+                {9, static_cast<float>(step.b)},
+            });
+        } else if (step.type == "spawn") {
+            placeAt(kSpawnTriggerID, step.at, {
+                {kSpawnKeyTarget, static_cast<float>(step.group)},
+                {kSpawnKeyDelay, step.delay},
+            });
+        } else if (step.type == "timewarp") {
+            placeAt(kTimeWarpTriggerID, step.at, {
+                {kTimeWarpKeyScale, step.scale},
+            });
+            placeAt(kTimeWarpTriggerID, step.at + step.duration, {
+                {kTimeWarpKeyScale, 1.f},
+            });
+        } else if (step.type == "reset") {
+            // Camera + TimeWarp back to normal at `at`. Move and
+            // Color are NOT reset here: their way back is an
+            // explicit reverse step in the file.
+            placeAt(kZoomTriggerID, step.at, {
+                {kZoomKeyTime, kSceneResetSeconds},
+                {kZoomKeyValue, 1.f},
+            });
+            placeAt(kRotateTriggerID, step.at, {
+                {kRotateKeyTime, kSceneResetSeconds},
+                {kRotateKeyDegrees, 0.f},
+                {kRotateKeyAdd, 0.f},
+                {kRotateKeySnap360, 0.f},
+            });
+            placeAt(kOffsetTriggerID, step.at, {
+                {kOffsetKeyTime, kSceneResetSeconds},
+                {kOffsetKeyX, 0.f},
+                {kOffsetKeyY, 0.f},
+            });
+            placeAt(kTimeWarpTriggerID, step.at, {
+                {kTimeWarpKeyScale, 1.f},
+            });
+        }
+    }
+
+    auto created = editor->createObjectsFromString(objects, false, true);
+    if (!created || created->count() == 0) return 0;
+
+    editor->addToUndoList(
+        UndoObject::createWithArray(created, UndoCommand::Paste), false
+    );
+
+    g_lastGroupID = groupID;
+    g_lastEditor = editor;
+    log::info(
+        "CubeCut: placed scene '{}' ({} objects, {} steps, group {})",
+        scene.name, created->count(),
+        static_cast<int>(scene.steps.size()), groupID
     );
     return groupID;
 }
@@ -1597,7 +2107,7 @@ protected:
                         / std::max(m_camSettings.returnSpeed, 0.01f);
                     zoomFactor = m_camSettings.zoom
                         + (1.f - m_camSettings.zoom) * std::clamp(f, 0.f, 1.f);
-}
+                }
                 float w = std::clamp(110.f / zoomFactor, 40.f, 140.f);
                 float h = std::clamp(110.f / zoomFactor, 40.f, 140.f);
                 // Bars are 140 long with anchor (0,0); scale them to the
@@ -2078,13 +2588,79 @@ protected:
         FLAlertLayer::create("CubeCut", message.c_str(), "OK")->show();
     }
 
+    // Scene flow (v0.6.0): asks for confirmation, then places the
+    // whole scene. Uses geode::createQuickPopup (Geode docs,
+    // tutorials/popup): the recommended two-button confirm, no
+    // FLAlertLayerProtocol boilerplate. The callback captures the
+    // scene by value; `this` is safe to use because the confirm is
+    // modal on top of the panel, so the panel cannot be closed
+    // while the confirm is up.
+    void confirmScenePlacement(Scene scene) {
+        std::string sceneName =
+            scene.name.empty() ? "Unnamed" : scene.name;
+        std::string message = fmt::format(
+            "Scene \"{}\" ({} steps).\n"
+            "Place the whole trigger sequence\n"
+            "at the camera center?\n"
+            "Remove deletes it again.",
+            sceneName, static_cast<int>(scene.steps.size())
+        );
+        geode::createQuickPopup(
+            "CubeCut - Scene",
+            message,
+            "Cancel", "Place",
+            [this, scene](FLAlertLayer*, bool btn2) {
+                if (!btn2) return;
+                int groupID = applyScene(m_editor, scene);
+                this->onClose(nullptr);
+                if (groupID > 0) {
+                    FLAlertLayer::create(
+                        "CubeCut",
+                        fmt::format(
+                            "Scene \"{}\" placed at the camera center.\n"
+                            "Marker group: <cg>{}</c>\n"
+                            "Undo removes it, or use <cy>Remove</c> in the panel.",
+                            scene.name.empty() ? "Unnamed" : scene.name,
+                            groupID
+                        ).c_str(),
+                        "OK"
+                    )->show();
+                } else {
+                    FLAlertLayer::create(
+                        "CubeCut",
+                        "Could not place the scene.\n"
+                        "No objects were changed.",
+                        "OK"
+                    )->show();
+                }
+            }
+        );
+    }
+
     // File tab: tap a listed file to load it into the Glitch tab.
+    // Scene files ("effect": "scene") run the scene flow instead:
+    // confirm, then place the whole trigger sequence.
     void onFileSelect(CCObject* sender) {
         int index = sender->getTag();
         if (index < 0 || index >= static_cast<int>(m_filePaths.size())) return;
+        std::string path = m_filePaths[index];
+        if (effectTypeOfFile(path) == "scene") {
+            Scene scene;
+            std::string error;
+            if (!parseSceneFileFromPath(path, scene, error)) {
+                FLAlertLayer::create(
+                    "CubeCut",
+                    fmt::format("Import failed.\n{}\n", error).c_str(),
+                    "OK"
+                )->show();
+                return;
+            }
+            confirmScenePlacement(scene);
+            return;
+        }
         GlitchSettings loaded = m_settings;
         std::string name, error;
-        if (!parseEffectFileFromPath(m_filePaths[index], loaded, name, error)) {
+        if (!parseEffectFileFromPath(path, loaded, name, error)) {
             FLAlertLayer::create(
                 "CubeCut",
                 fmt::format("Import failed.\n{}\n", error).c_str(),
@@ -2102,7 +2678,24 @@ protected:
 
     // File tab: fixed-path import (v0.3.0 behaviour), used when the
     // folder scan found nothing or the file has the default name.
+    // Scene files at the fixed paths run the scene flow too.
     void onImportFixed(CCObject*) {
+        for (auto path : {kImportPathCubecut, kImportPathJson}) {
+            if (effectTypeOfFile(path) == "scene") {
+                Scene scene;
+                std::string error;
+                if (!parseSceneFileFromPath(path, scene, error)) {
+                    FLAlertLayer::create(
+                        "CubeCut",
+                        fmt::format("Import failed.\n{}\n", error).c_str(),
+                        "OK"
+                    )->show();
+                    return;
+                }
+                confirmScenePlacement(scene);
+                return;
+            }
+        }
         GlitchSettings loaded = m_settings;
         std::string name, error;
         if (!parseEffectFile(loaded, name, error)) {
